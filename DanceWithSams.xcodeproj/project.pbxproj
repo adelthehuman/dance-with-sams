@@ -1,0 +1,422 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		07C04F1620CBF6039A720AE3 /* FlightLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43210066D7FB6781C5A9CD43 /* FlightLog.swift */; };
+		0BE2DD0A96EE806B77685C54 /* Trophies.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0231D4D34D4DF0E05A08D4D9 /* Trophies.swift */; };
+		1154B245B27EACF47F26E5DB /* Game.swift in Sources */ = {isa = PBXBuildFile; fileRef = D795DB567EF2AF2FD8512658 /* Game.swift */; };
+		20EF30D52402B5A8237621A6 /* OverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED86C870C0BDCF85608733F4 /* OverlayView.swift */; };
+		229AB163646A5943768C062A /* KeyStick.swift in Sources */ = {isa = PBXBuildFile; fileRef = AADE6A6AEFDC56353EB2BEF7 /* KeyStick.swift */; };
+		26A95C6128510CBE9A35FC0E /* ExternalInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3724AA6130E007592CC453AD /* ExternalInput.swift */; };
+		336787FA029369C855A4EA2D /* Guns.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5354DEE4C1ECEAE8A335F68C /* Guns.swift */; };
+		3AA7B10A190D7B83E7105FF5 /* Textures.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22A39CBECF023CC2EA491FF2 /* Textures.swift */; };
+		440ADAF6912C90A1024E9F74 /* Replay.swift in Sources */ = {isa = PBXBuildFile; fileRef = A32469B62C1D04669BA88ED7 /* Replay.swift */; };
+		4F4C050CD64443732C335E29 /* GameModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A8404F2271C4865BEC39B69 /* GameModel.swift */; };
+		546B90E97AEA383383D54004 /* Shaders.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32025AFF3926BB3C70F6D242 /* Shaders.swift */; };
+		604762782FA0B5EE431889FB /* Terrain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5433C5E69CAE36F12A42925D /* Terrain.swift */; };
+		6CE690D6BF3A1A66B2E50AEF /* AudioEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E61266154E809DC8135EB54 /* AudioEngine.swift */; };
+		735F58F7E138D8B596553815 /* Meshes.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3E4FC830A2DB05B1400E28B /* Meshes.swift */; };
+		7BD62ABCF69B21BC55094016 /* Renderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1652ACCFBD8972F2D5B06110 /* Renderer.swift */; };
+		7D224C8E38E223A23783D875 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 1679CA5E06F7F508F6F95A32 /* Assets.xcassets */; };
+		7DF25C6BB22EC93A5D1EF396 /* Acoustics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92735EE054FAECA5942A7EE1 /* Acoustics.swift */; };
+		8D3D743A07D0C9C2A9786947 /* Stage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65EC8054191CA5181AB20E99 /* Stage.swift */; };
+		BB400AF600F3FEF4DB23D778 /* Threats.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC40167E3AF0F540045A4D5B /* Threats.swift */; };
+		BD96D76FD73DAAAC047C3A5F /* Aircraft.swift in Sources */ = {isa = PBXBuildFile; fileRef = 158349F2E19DC4FD64C5DB3A /* Aircraft.swift */; };
+		C8E619E36C07DDAADF889836 /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = F92BA0595DBAA17E1AAA06E1 /* LaunchScreen.storyboard */; };
+		DBC1371603CD22A47D9171B2 /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = CEDA62B98ECD7F43220FEE3E /* App.swift */; };
+		FCC1B782541E86CBE5E5CB98 /* GameViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5B513037B6EEC6BA47136DE /* GameViewController.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		0231D4D34D4DF0E05A08D4D9 /* Trophies.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Trophies.swift; sourceTree = "<group>"; };
+		158349F2E19DC4FD64C5DB3A /* Aircraft.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Aircraft.swift; sourceTree = "<group>"; };
+		1652ACCFBD8972F2D5B06110 /* Renderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Renderer.swift; sourceTree = "<group>"; };
+		1679CA5E06F7F508F6F95A32 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		22A39CBECF023CC2EA491FF2 /* Textures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Textures.swift; sourceTree = "<group>"; };
+		32025AFF3926BB3C70F6D242 /* Shaders.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shaders.swift; sourceTree = "<group>"; };
+		3724AA6130E007592CC453AD /* ExternalInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExternalInput.swift; sourceTree = "<group>"; };
+		43210066D7FB6781C5A9CD43 /* FlightLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlightLog.swift; sourceTree = "<group>"; };
+		5354DEE4C1ECEAE8A335F68C /* Guns.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Guns.swift; sourceTree = "<group>"; };
+		5433C5E69CAE36F12A42925D /* Terrain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Terrain.swift; sourceTree = "<group>"; };
+		62BA3FECD17D0D4B7D4858C2 /* DanceWithSams.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = DanceWithSams.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		65EC8054191CA5181AB20E99 /* Stage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Stage.swift; sourceTree = "<group>"; };
+		8E61266154E809DC8135EB54 /* AudioEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioEngine.swift; sourceTree = "<group>"; };
+		92735EE054FAECA5942A7EE1 /* Acoustics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Acoustics.swift; sourceTree = "<group>"; };
+		9A8404F2271C4865BEC39B69 /* GameModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameModel.swift; sourceTree = "<group>"; };
+		A32469B62C1D04669BA88ED7 /* Replay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Replay.swift; sourceTree = "<group>"; };
+		A5B513037B6EEC6BA47136DE /* GameViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameViewController.swift; sourceTree = "<group>"; };
+		AADE6A6AEFDC56353EB2BEF7 /* KeyStick.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyStick.swift; sourceTree = "<group>"; };
+		C3E4FC830A2DB05B1400E28B /* Meshes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Meshes.swift; sourceTree = "<group>"; };
+		CC40167E3AF0F540045A4D5B /* Threats.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Threats.swift; sourceTree = "<group>"; };
+		CEDA62B98ECD7F43220FEE3E /* App.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = "<group>"; };
+		D795DB567EF2AF2FD8512658 /* Game.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Game.swift; sourceTree = "<group>"; };
+		ED86C870C0BDCF85608733F4 /* OverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OverlayView.swift; sourceTree = "<group>"; };
+		F92BA0595DBAA17E1AAA06E1 /* LaunchScreen.storyboard */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; path = LaunchScreen.storyboard; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		1A969571BDAC9441DF66486E = {
+			isa = PBXGroup;
+			children = (
+				2ED15D9F786623CA4F02DDC7 /* Sources */,
+				BA16DDE504699C1C2DF544AD /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		2AD1C493117D3535F9B5DF77 /* Render */ = {
+			isa = PBXGroup;
+			children = (
+				C3E4FC830A2DB05B1400E28B /* Meshes.swift */,
+				1652ACCFBD8972F2D5B06110 /* Renderer.swift */,
+				32025AFF3926BB3C70F6D242 /* Shaders.swift */,
+				22A39CBECF023CC2EA491FF2 /* Textures.swift */,
+			);
+			path = Render;
+			sourceTree = "<group>";
+		};
+		2ED15D9F786623CA4F02DDC7 /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				1679CA5E06F7F508F6F95A32 /* Assets.xcassets */,
+				B8AC1A06203F20796AB0A0EE /* Core */,
+				2AD1C493117D3535F9B5DF77 /* Render */,
+				CCE22628E5C24834F9D41213 /* UI */,
+			);
+			path = Sources;
+			sourceTree = "<group>";
+		};
+		B8AC1A06203F20796AB0A0EE /* Core */ = {
+			isa = PBXGroup;
+			children = (
+				92735EE054FAECA5942A7EE1 /* Acoustics.swift */,
+				158349F2E19DC4FD64C5DB3A /* Aircraft.swift */,
+				43210066D7FB6781C5A9CD43 /* FlightLog.swift */,
+				D795DB567EF2AF2FD8512658 /* Game.swift */,
+				5354DEE4C1ECEAE8A335F68C /* Guns.swift */,
+				AADE6A6AEFDC56353EB2BEF7 /* KeyStick.swift */,
+				65EC8054191CA5181AB20E99 /* Stage.swift */,
+				5433C5E69CAE36F12A42925D /* Terrain.swift */,
+				CC40167E3AF0F540045A4D5B /* Threats.swift */,
+				0231D4D34D4DF0E05A08D4D9 /* Trophies.swift */,
+			);
+			path = Core;
+			sourceTree = "<group>";
+		};
+		BA16DDE504699C1C2DF544AD /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				62BA3FECD17D0D4B7D4858C2 /* DanceWithSams.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		CCE22628E5C24834F9D41213 /* UI */ = {
+			isa = PBXGroup;
+			children = (
+				CEDA62B98ECD7F43220FEE3E /* App.swift */,
+				8E61266154E809DC8135EB54 /* AudioEngine.swift */,
+				3724AA6130E007592CC453AD /* ExternalInput.swift */,
+				9A8404F2271C4865BEC39B69 /* GameModel.swift */,
+				A5B513037B6EEC6BA47136DE /* GameViewController.swift */,
+				F92BA0595DBAA17E1AAA06E1 /* LaunchScreen.storyboard */,
+				ED86C870C0BDCF85608733F4 /* OverlayView.swift */,
+				A32469B62C1D04669BA88ED7 /* Replay.swift */,
+			);
+			path = UI;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		183E584334DB1B91172B2C0C /* DanceWithSams */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 19B051653B4E3262897F850F /* Build configuration list for PBXNativeTarget "DanceWithSams" */;
+			buildPhases = (
+				E30923E8B7C34806AECC1AA3 /* Sources */,
+				556E2AD2D678B88F20BCCA1F /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = DanceWithSams;
+			packageProductDependencies = (
+			);
+			productName = DanceWithSams;
+			productReference = 62BA3FECD17D0D4B7D4858C2 /* DanceWithSams.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		6AE8BDEFB94290F96B3DCEFF /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+					183E584334DB1B91172B2C0C = {
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = B430AAE28A99A631F2E1D4BE /* Build configuration list for PBXProject "DanceWithSams" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 1A969571BDAC9441DF66486E;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = BA16DDE504699C1C2DF544AD /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				183E584334DB1B91172B2C0C /* DanceWithSams */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		556E2AD2D678B88F20BCCA1F /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				7D224C8E38E223A23783D875 /* Assets.xcassets in Resources */,
+				C8E619E36C07DDAADF889836 /* LaunchScreen.storyboard in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		E30923E8B7C34806AECC1AA3 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				7DF25C6BB22EC93A5D1EF396 /* Acoustics.swift in Sources */,
+				BD96D76FD73DAAAC047C3A5F /* Aircraft.swift in Sources */,
+				DBC1371603CD22A47D9171B2 /* App.swift in Sources */,
+				6CE690D6BF3A1A66B2E50AEF /* AudioEngine.swift in Sources */,
+				26A95C6128510CBE9A35FC0E /* ExternalInput.swift in Sources */,
+				07C04F1620CBF6039A720AE3 /* FlightLog.swift in Sources */,
+				1154B245B27EACF47F26E5DB /* Game.swift in Sources */,
+				4F4C050CD64443732C335E29 /* GameModel.swift in Sources */,
+				FCC1B782541E86CBE5E5CB98 /* GameViewController.swift in Sources */,
+				336787FA029369C855A4EA2D /* Guns.swift in Sources */,
+				229AB163646A5943768C062A /* KeyStick.swift in Sources */,
+				735F58F7E138D8B596553815 /* Meshes.swift in Sources */,
+				20EF30D52402B5A8237621A6 /* OverlayView.swift in Sources */,
+				7BD62ABCF69B21BC55094016 /* Renderer.swift in Sources */,
+				440ADAF6912C90A1024E9F74 /* Replay.swift in Sources */,
+				546B90E97AEA383383D54004 /* Shaders.swift in Sources */,
+				8D3D743A07D0C9C2A9786947 /* Stage.swift in Sources */,
+				604762782FA0B5EE431889FB /* Terrain.swift in Sources */,
+				3AA7B10A190D7B83E7105FF5 /* Textures.swift in Sources */,
+				BB400AF600F3FEF4DB23D778 /* Threats.swift in Sources */,
+				0BE2DD0A96EE806B77685C54 /* Trophies.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		2309BBE0F8DD9B1BFC448989 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER = NO;
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTS_MACCATALYST = YES;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2,6";
+			};
+			name = Release;
+		};
+		B5D387B6DFA4519A96DD723F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "-";
+				"CODE_SIGN_STYLE[sdk=macosx*]" = Manual;
+				"DEVELOPMENT_TEAM[sdk=macosx*]" = "";
+				INFOPLIST_FILE = Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.dancewithsams.game;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		B752721D32DBF30AD179FEAF /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTS_MACCATALYST = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2,6";
+			};
+			name = Debug;
+		};
+		EFCF07FFC793AF33CA30CBDB /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "-";
+				"CODE_SIGN_STYLE[sdk=macosx*]" = Manual;
+				"DEVELOPMENT_TEAM[sdk=macosx*]" = "";
+				INFOPLIST_FILE = Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.dancewithsams.game;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		19B051653B4E3262897F850F /* Build configuration list for PBXNativeTarget "DanceWithSams" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				EFCF07FFC793AF33CA30CBDB /* Debug */,
+				B5D387B6DFA4519A96DD723F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		B430AAE28A99A631F2E1D4BE /* Build configuration list for PBXProject "DanceWithSams" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B752721D32DBF30AD179FEAF /* Debug */,
+				2309BBE0F8DD9B1BFC448989 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 6AE8BDEFB94290F96B3DCEFF /* Project object */;
+}
