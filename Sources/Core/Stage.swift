@@ -41,9 +41,9 @@ struct Stage {
     static let all: [Stage] = [
         Stage(id: 1, name: "FIRST LIGHT", map: .island, sky: .day, sams: 3, cooldown: 22, targets: 1),
         Stage(id: 2, name: "DUNE SEA", map: .desert, sky: .day, sams: 3, cooldown: 22, targets: 1),
-        Stage(id: 3, name: "RIVER RUN", map: .river, sky: .day, sams: 4, cooldown: 22, targets: 1),
+        Stage(id: 3, name: "RIVER RUN", map: .river, sky: .day, sams: 4, cooldown: 26, targets: 1),
         Stage(id: 4, name: "WHITE PEAK", map: .snow, sky: .day, sams: 4, cooldown: 24, targets: 2),
-        Stage(id: 5, name: "BLUE WATER", map: .ocean, sky: .dusk, sams: 4, cooldown: 20, targets: 2, moving: 1),
+        Stage(id: 5, name: "BLUE WATER", map: .ocean, sky: .dusk, sams: 4, cooldown: 29, targets: 2, moving: 1),
         Stage(id: 7, name: "MONSOON", map: .river, sky: .rain, sams: 5, cooldown: 26, targets: 3, moving: 1),
         Stage(id: 8, name: "WHITEOUT", map: .snow, sky: .fog, sams: 5, cooldown: 28, targets: 3, moving: 1),
         Stage(id: 6, name: "DOWNTOWN", map: .city, sky: .dusk, sams: 5, cooldown: 26, targets: 3, moving: 1),

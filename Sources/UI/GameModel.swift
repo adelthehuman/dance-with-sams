@@ -2,7 +2,7 @@ import SwiftUI
 import CoreMotion
 import simd
 
-enum Screen { case menu, playing, paused, debrief, replay }
+enum Screen { case menu, title, playing, paused, debrief, replay }
 
 final class GameModel: ObservableObject {
     @Published var screen = Screen.menu
@@ -17,15 +17,7 @@ final class GameModel: ObservableObject {
     @Published var dither: Bool { didSet { save(dither, "dither") } }
     @Published var sound: Bool { didSet { save(sound, "sound"); audio.muted = !sound } }
     @Published var unlocked: Int { didSet { save(unlocked, "unlocked") } }
-    /// Whether this build offers developer mode. Off unless compiled with DEV_MENU, so releases do not have it.
-    #if DEV_MENU
-    static let hasDevMenu = true
-    #else
-    static let hasDevMenu = false
-    #endif
-    /// Opens every mission for testing. Campaign progress is left alone.
-    @Published var devMode: Bool { didSet { save(devMode, "devMode"); if !devMode && screen == .menu { select(min(sortie, unlocked)) } } }
-    var available: Int { devMode ? Game.finalSortie : unlocked }
+    @Published var difficulty: Difficulty { didSet { save(difficulty.rawValue, "difficulty"); if difficulty != oldValue && screen == .menu { load(attract: true) } } }
     @Published var best: Int { didSet { save(best, "best") } }
 
     func medal(_ n: Int) -> Medal { Medal(rawValue: medals[Stage.number(n).id - 1]) ?? .none }
@@ -33,7 +25,6 @@ final class GameModel: ObservableObject {
     @Published private(set) var medals: [Int]
     @Published private(set) var trophies: Set<String>
     private(set) var newTrophies: [Trophy] = []
-    private(set) var counted = true          // false for missions opened only by developer mode
     @Published private(set) var replay: ReplayControl?
 
     private(set) var game: Game
@@ -72,10 +63,14 @@ final class GameModel: ObservableObject {
             if p.right { game.dropBomb() }
             if p.bottom { game.releaseChaff() }
             return (p.left, p.right, p.bottom)
+        case .title:
+            titleTime += dt
+            if titleTime >= GameModel.titleLength || f.go || f.back || p.right || p.menu { skipTitle() }
         case .menu:
             guard !loading else { break }
             if p.padLeft { select(sortie - 1) }
             if p.padRight { select(sortie + 1) }
+            if p.padUp || p.padDown, let d = Difficulty(rawValue: difficulty.rawValue + (p.padUp ? 1 : -1)) { difficulty = d }
             if f.go { start() }
         case .paused:
             if f.go || p.menu { resume() }
@@ -96,15 +91,17 @@ final class GameModel: ObservableObject {
 
     init() {
         let d = UserDefaults.standard
-        d.register(defaults: ["sound": true, "dither": true, "wobble": true, "unlocked": 1])
+        d.register(defaults: ["sound": true, "dither": true, "wobble": true, "unlocked": 1, "difficulty": Difficulty.medium.rawValue])
         gyro = d.bool(forKey: "gyro"); invert = d.bool(forKey: "invert"); firstPerson = d.bool(forKey: "firstPerson")
         bombLeft = d.bool(forKey: "bombLeft"); dither = d.bool(forKey: "dither"); sharp = GameModel.isMac && d.bool(forKey: "sharp"); wobble = d.bool(forKey: "wobble"); sound = d.bool(forKey: "sound"); best = d.integer(forKey: "best")
         let u = min(max(1, d.integer(forKey: "unlocked")), Game.finalSortie)
         let m = d.array(forKey: "medals") as? [Int] ?? []
         medals = (0..<Game.finalSortie).map { $0 < m.count ? m[$0] : 0 }
         trophies = Set(d.stringArray(forKey: "trophies") ?? [])
-        unlocked = u; sortie = u; devMode = GameModel.hasDevMenu && d.bool(forKey: "devMode")
-        game = Game(sortie: u)
+        unlocked = u; sortie = u
+        let level = Difficulty(rawValue: d.integer(forKey: "difficulty")) ?? .medium
+        difficulty = level
+        game = Game(sortie: u, difficulty: level)
         game.attract = true
         audio.muted = !sound
         if gyro { startGyro() }
@@ -112,11 +109,11 @@ final class GameModel: ObservableObject {
     private func save(_ v: Any, _ k: String) { UserDefaults.standard.set(v, forKey: k) }
 
     func select(_ n: Int) {
-        guard n >= 1, n <= available, n != sortie else { return }
+        guard n >= 1, n <= unlocked, n != sortie else { return }
         sortie = n; load(attract: true)
     }
     private func load(attract: Bool) {
-        let g = Game(sortie: sortie, layout: Int.random(in: 1...1_000_000))     // new SAM sites on every try
+        let g = Game(sortie: sortie, layout: Int.random(in: 1...1_000_000), difficulty: difficulty)     // new SAM sites on every try
         g.attract = attract
         game = g
         onNewGame?(g)
@@ -124,32 +121,34 @@ final class GameModel: ObservableObject {
     func start() {
         stick = .zero; stickHeld = false; throttle = 0.7; rudder = 0; neutral = nil; external.reset()
         load(attract: false)
-        screen = .playing
+        audio.silence(); audio.boom(0.35)
+        titleTime = 0; screen = .title
     }
+    /// Seconds the mission title has been up. The mission waits behind it.
+    private var titleTime: Float = 0
+    static let titleLength: Float = 3
+    func skipTitle() { if screen == .title { screen = .playing } }
     func pause() { if screen == .playing { screen = .paused; audio.silence() } }
     func resume() { neutral = nil; screen = .playing }
     func toMenu() { load(attract: true); screen = .menu; audio.silence() }
     func finish() {
         audio.silence()
-        counted = sortie <= unlocked
         newTrophies = []
         game.hitFlash = 0
-        if counted {
-            best = max(best, game.score)
-            medals[game.stage.id - 1] = max(medals[game.stage.id - 1], game.medal.rawValue)
-            var won = game.trophies
-            if medals.allSatisfy({ $0 == Medal.gold.rawValue }) { won.append(.ace) }
-            newTrophies = won.filter { !trophies.contains($0.rawValue) }
-            trophies.formUnion(newTrophies.map(\.rawValue))
-            save(medals, "medals"); save(Array(trophies), "trophies")
-        }
-        if game.outcome == .success && sortie <= unlocked { unlocked = min(max(unlocked, sortie + 1), Game.finalSortie) }
+        best = max(best, game.score)
+        medals[game.stage.id - 1] = max(medals[game.stage.id - 1], game.medal.rawValue)
+        var won = game.trophies
+        if medals.allSatisfy({ $0 == Medal.gold.rawValue }) { won.append(.ace) }
+        newTrophies = won.filter { !trophies.contains($0.rawValue) }
+        trophies.formUnion(newTrophies.map(\.rawValue))
+        save(medals, "medals"); save(Array(trophies), "trophies")
+        if game.outcome == .success { unlocked = min(max(unlocked, sortie + 1), Game.finalSortie) }
         screen = .debrief
     }
     func openReplay() { replay = ReplayControl(game); screen = .replay }
     func closeReplay() { replay = nil; screen = .debrief }
     var campaignDone: Bool { game.outcome == .success && sortie == Game.finalSortie }
-    func nextSortie() { sortie = min(sortie + 1, available); start() }
+    func nextSortie() { sortie = min(sortie + 1, unlocked); start() }
 
     // MARK: Input
 

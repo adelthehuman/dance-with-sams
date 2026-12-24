@@ -53,6 +53,17 @@ final class Game {
     static let finalSortie = Stage.all.count
     /// How far to get away once the targets are gone: always well clear of the furthest one.
     private(set) var egressRange: Float = 8000
+    /// The way out: a random compass heading for every try, never back over the base.
+    private(set) var egressHeading: Float = 0
+    var egressDir: V3 { V3(sinf(egressHeading), 0, -cosf(egressHeading)) }
+    var exitPoint: V3 { targetCenter + egressDir * egressRange }
+    let difficulty: Difficulty
+    private var exitCalled = false
+    /// Out through the exit: far enough along the heading, and not too far to either side of it.
+    var throughExit: Bool {
+        let d = jet.pos - targetCenter, side = d.x * egressDir.z - d.z * egressDir.x
+        return (dot(V3(d.x, 0, d.z), egressDir) > egressRange && abs(side) < 3000) || flatLength(jet.pos - exitPoint) < 1200
+    }
     private var gunOffset: [V3] = []
     private var leaving = false          // just took off: wheels up as soon as it is climbing
 
@@ -135,14 +146,39 @@ final class Game {
         return out
     }
 
+    /// A random heading out, and sites spread along it. Terrain rules relax if a heading is short of good ground.
+    static func placeExit(_ n: Int, range: Float, seed: Int, map: MapKind, avoiding: [SIMD2<Float>], layout: Int, id: Int) -> (heading: Float, sites: [SIMD2<Float>]) {
+        var r = RNG(id * 6151 + 71 + layout * 15485863)
+        for _ in 0..<8 { _ = r.next() }
+        let zone = SAMZone.of(map), base = SIMD2<Float>(0, Airbase.z)
+        var heading: Float = 0
+        for round in 0..<40 {
+            heading = r.f(-2 * .pi / 3, 2 * .pi / 3)        // 0 is north; the base lies due south
+            let dir = SIMD2<Float>(sinf(heading), -cosf(heading)), across = SIMD2<Float>(-dir.y, dir.x)
+            var out: [SIMD2<Float>] = []
+            let ease = 1 - Float(round) / 80
+            for _ in 0..<200 where out.count < n {
+                let p = dir * r.f(max(3200, zone.inner), range * 1.02) + across * r.f(-2300, 2300)
+                let ground = Terrain.natural(p.x, p.y, seed: seed, map: map)
+                guard ground >= zone.ground.lowerBound, ground <= zone.ground.upperBound + Float(round) * 15,
+                      map != .river || abs(p.x - Terrain.riverX(p.y)) > 950, map != .city || simd_length(p) > 4300,
+                      simd_distance(p, base) > SAMSite.launchRange + 200,
+                      out.allSatisfy({ simd_distance($0, p) > 1700 * ease }), avoiding.allSatisfy({ simd_distance($0, p) > 1500 * ease }) else { continue }
+                out.append(p)
+            }
+            if out.count == n { return (heading, out) }
+        }
+        return (heading, [])
+    }
+
     /// `layout` picks the SAM positions; the map itself depends only on the sortie.
-    init(sortie: Int, layout: Int = 0) {
-        self.sortie = sortie
+    init(sortie: Int, layout: Int = 0, difficulty: Difficulty = .medium) {
+        self.sortie = sortie; self.difficulty = difficulty
         let stage = Stage.number(sortie)
         self.stage = stage
         var r = RNG(stage.id * 7919 + 17 + layout * 104729)
         for _ in 0..<8 { _ = r.next() }
-        let n = stage.sams
+        let n = stage.sams + difficulty.extraSites(sortie)
         let ground = stage.id * 31 + 5
         let spots = Game.placeSites(n, SAMZone.of(stage.map), seed: ground, map: stage.map, &r)
         // One target sits in the middle; every other one is somewhere else on the map, well apart.
@@ -161,19 +197,27 @@ final class Game {
                 return Terrain.natural(q.x, q.y, seed: ground, map: stage.map) < -6
             }
         }, &r)
+        for p in outposts { egressRange = max(egressRange, simd_length(p) + 2500) }
+        let out = Game.placeExit(difficulty.egressSites(sortie), range: egressRange, seed: ground, map: stage.map, avoiding: spots + outposts, layout: layout, id: stage.id)
+        egressHeading = out.heading
         let river = stage.map == .river
         terrain = Terrain(seed: ground, map: stage.map,
                           flats: (stage.map == .ocean ? [] : [FlatSpot(x: 0, z: 0, inner: river ? 480 : 600, outer: river ? 900 : 1500, open: 0)])
                           + (sea ? [] : outposts).enumerated().map { $0.offset < stage.moving ? FlatSpot(x: $0.element.x, z: $0.element.y, inner: 640, outer: 1100, open: 300) : FlatSpot(x: $0.element.x, z: $0.element.y, inner: 290, outer: 750, open: 240) }
-                          + spots.map { FlatSpot(x: $0.x, z: $0.y, inner: 290, outer: 750) }
+                          + (spots + out.sites).map { FlatSpot(x: $0.x, z: $0.y, inner: 290, outer: 750) }
                           + [FlatSpot(x: 0, z: Airbase.z, inner: 1500, outer: 2600, level: Airbase.level)])
         targetCenter = V3(0, terrain.surface(0, 0), 0)
         rng = r
-        let lock = max(2, 3.4 - Float(sortie) * 0.12)
+        let lock = max(2, 3.4 - Float(sortie) * 0.12) * difficulty.lock, wait = stage.cooldown * difficulty.cooldown
         sams = spots.map { p in
             let site = SAMSite(pos: V3(p.x, terrain.surface(p.x, p.y), p.y), yaw: r.f(0, 6), lockTime: lock * r.f(0.8, 1.5))
-            site.cooldown = r.f(0, stage.cooldown * 0.6)
+            site.cooldown = r.f(0, wait * 0.6)
             return site
+        }
+        for (k, p) in out.sites.enumerated() {      // staggered, so they do not all fire the moment they wake
+            let site = SAMSite(pos: V3(p.x, terrain.surface(p.x, p.y), p.y), yaw: Float(k), lockTime: lock * 1.2, ambush: true)
+            site.cooldown = 1 + Float(k) * min(5, wait / Float(out.sites.count))
+            sams.append(site)
         }
         let t = targetCenter
         func add(_ k: Structure.Kind, _ x: Float, _ z: Float, _ half: V3, _ primary: Bool) {
@@ -199,7 +243,6 @@ final class Game {
             let at = V3(p.x, terrain.surface(p.x, p.y), p.y)
             let kind: Structure.Kind = stage.map == .ocean ? .ship : [.silo, .hangar, .bunker][k % 3]
             let half: V3 = kind == .ship ? [15, 15, 88] : (kind == .silo ? [15, 21, 15] : (kind == .hangar ? [26, 13, 36] : [34, 15, 24]))
-            egressRange = max(egressRange, flatLength(at) + 2500)
             guard k < stage.moving else { structures.append(Structure(kind: kind, pos: at, half: half, primary: true)); continue }
             if sea {
                 structures.append(Structure(kind: .ship, pos: at, half: half, primary: true, route: Route(center: at, radius: course, phase: r.f(0, 6.28), speed: r.f(12, 17), bend: r.f(0, 6.28))))
@@ -490,7 +533,7 @@ final class Game {
         missiles.append(m); trails.append(m.trail)
         m.track = log.begin(.missile, time, m.pos)
         s.rounds -= 1
-        s.cooldown = stage.cooldown * rng.f(0.75, 1.3)      // this site's own reload, nobody else's
+        s.cooldown = stage.cooldown * difficulty.cooldown * rng.f(0.75, 1.3)      // this site's own reload, nobody else's
         if s.rounds == 0 { s.reload = 30 }
         for _ in 0..<14 { puff(s.pos + V3(0, 3, 0), V3(rng.f(-16, 16), rng.f(0, 7), rng.f(-16, 16)), 2.6, 5, 9, [0.8, 0.78, 0.72, 0.75]) }
         events.append(.launch)
@@ -648,7 +691,7 @@ final class Game {
             if d < r && d < best?.1 ?? .infinity { best = (i, d) }
         }
         if let (i, _) = best { return (structures[i].pos + V3(0, structures[i].half.y, 0), i) }
-        return (nearest(sams.filter(\.alive).map(\.pos)) ?? nearest(guns.filter { !$0.dead }.map(\.pos))).map { ($0, nil) }
+        return (nearest(sams.filter { $0.alive && $0.awake }.map(\.pos)) ?? nearest(guns.filter { !$0.dead }.map(\.pos))).map { ($0, nil) }
     }
     func lockTarget(_ impact: V3, _ fall: Float) -> V3? { lock(impact, fall)?.point }
 
@@ -706,7 +749,7 @@ final class Game {
                 explode(s.pos + V3(0, s.half.y, 0), 60, sound: 1)
                 if s.primary {
                     events.append(.targetDown)
-                    say(targetsLeft == 0 ? "ALL TARGETS DESTROYED - GET OUT" : "TARGET DESTROYED", 4)
+                    say("TARGET DESTROYED", 4)
                 }
             } else if r < 45 && s.primary { say("TARGET DAMAGED", 2) }
         }
@@ -740,6 +783,7 @@ final class Game {
 
     func damageJet(_ d: Float) {
         guard jet.alive else { return }
+        let d = d * difficulty.damage
         damageTaken += min(d, jet.hp)
         log.note(time, "HIT")
         jet.hp -= d; shake = 1; hitFlash = 1
@@ -763,7 +807,13 @@ final class Game {
         let away = flatLength(jet.pos - targetCenter), fromBase = flatLength(jet.pos - Airbase.center)
         if outcome == .success { endTimer += dt; return }
         guard outcome == nil, jet.alive else { return }
-        if egress && away > egressRange {
+        if egress && !exitCalled {
+            exitCalled = true
+            for s in sams where s.ambush && s.alive { s.awake = true }
+            log.note(time, "EGRESS")
+            say(String(format: "TARGETS DOWN - EGRESS HEADING %03d", exitDegrees), 5)
+        }
+        if egress && throughExit {
             outcome = .success
             events.append(.won)
             say("MISSION COMPLETE", 4)
@@ -774,6 +824,7 @@ final class Game {
         } else if away > 23000 && fromBase > 12000 { outcome = .leftArea; endGame() }
         else if away > 18000 && fromBase > 9000 && messageTime <= 0 { say("LEAVING MISSION AREA - TURN BACK", 1.5) }
     }
+    var exitDegrees: Int { (Int((egressHeading * 180 / .pi).rounded()) + 360) % 360 }
     private func endGame() { endTimer = 2 }
     var finished: Bool {
         guard let o = outcome else { return false }
@@ -783,7 +834,7 @@ final class Game {
     var score: Int {
         var s = (structures.filter { $0.primary && !$0.alive }.count) * 1000 + evaded * 150 + samsKilled * 400 + gunsKilled * 200
         if outcome == .success { s += 1000 + bombsLeft * 100 + Int(jet.hp) * 5 + max(0, Int(parTime - time)) * 5 }
-        return s
+        return Int(Float(s) * difficulty.scoreFactor)
     }
 
     /// Seconds until the flight path meets the ground, if within `horizon`.

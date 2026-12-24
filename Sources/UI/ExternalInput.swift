@@ -9,7 +9,7 @@ enum ControlStyle: Equatable {
     var chaff: String { ["", "SHIFT", "A", "\u{2715}", "B"][index] }
     var map: String { ["", "M", "X", "\u{25A1}", "Y"][index] }
     var camera: String { ["", "C", "Y", "\u{25B3}", "X"][index] }
-    var rudder: (String, String) { [("", ""), ("Q", "E"), ("LB", "RB"), ("L1", "R1"), ("L", "R")][index] }
+    var rudder: (String, String) { [("", ""), ("LEFT", "RIGHT"), ("LB", "RB"), ("L1", "R1"), ("L", "R")][index] }
     var power: String { ["", "UP / DOWN", "LT / RT", "L2 / R2", "ZL / ZR"][index] }
     var steer: String { self == .keyboard ? "WASD" : "LEFT STICK" }
     var go: String { self == .keyboard ? "RETURN" : chaff }
@@ -28,7 +28,7 @@ final class ExternalInput {
 
     /// Buttons by where they sit on the controller, so every brand feels the same under the thumb.
     struct Buttons: Equatable {
-        var bottom = false, right = false, left = false, top = false, menu = false, padLeft = false, padRight = false
+        var bottom = false, right = false, left = false, top = false, menu = false, padLeft = false, padRight = false, padUp = false, padDown = false
     }
     struct Frame {
         var style = ControlStyle.touch
@@ -61,7 +61,7 @@ final class ExternalInput {
             pad.left = (nintendo ? g.buttonY : g.buttonX).isPressed
             pad.top = (nintendo ? g.buttonX : g.buttonY).isPressed
             pad.menu = g.buttonMenu.isPressed
-            pad.padLeft = g.dpad.left.isPressed; pad.padRight = g.dpad.right.isPressed
+            pad.padLeft = g.dpad.left.isPressed; pad.padRight = g.dpad.right.isPressed; pad.padUp = g.dpad.up.isPressed; pad.padDown = g.dpad.down.isPressed
             padStick = ExternalInput.deadZone(SIMD2(g.leftThumbstick.xAxis.value, -g.leftThumbstick.yAxis.value))
             padRudder = (g.rightShoulder.isPressed ? 1 : 0) - (g.leftShoulder.isPressed ? 1 : 0)
             padPower = g.rightTrigger.value - g.leftTrigger.value
@@ -81,10 +81,10 @@ final class ExternalInput {
             if !on(.leftGUI, .rightGUI) {           // leave Command shortcuts to the system
                 let wx: Float = (on(.keyD) ? 1 : 0) - (on(.keyA) ? 1 : 0), wy: Float = (on(.keyS) ? 1 : 0) - (on(.keyW) ? 1 : 0)
                 keys.step(dt, x: wx, y: wy)
-                keyRudder = (on(.keyE) ? 1 : 0) - (on(.keyQ) ? 1 : 0)
+                keyRudder = (on(.rightArrow) ? 1 : 0) - (on(.leftArrow) ? 1 : 0)
                 keyPower = (on(.upArrow) ? 1 : 0) - (on(.downArrow) ? 1 : 0)
                 key.right = on(.spacebar); key.bottom = on(.leftShift, .rightShift); key.left = on(.keyM); key.top = on(.keyC)
-                key.menu = on(.escape, .keyP); key.padLeft = on(.leftArrow); key.padRight = on(.rightArrow)
+                key.menu = on(.escape, .keyP); key.padLeft = on(.leftArrow); key.padRight = on(.rightArrow); key.padUp = on(.upArrow); key.padDown = on(.downArrow)
                 go = on(.returnOrEnter, .keypadEnter)
                 keysUsed = wx != 0 || wy != 0 || keyRudder != 0 || keyPower != 0 || go || key != Buttons()
             } else { keys.centre() }
@@ -98,7 +98,7 @@ final class ExternalInput {
         f.rudder = clamp(padRudder + keyRudder, -1, 1)
         f.power = clamp(padPower + keyPower, -1, 1)
         func edge(_ p: KeyPath<Buttons, Bool>) -> Bool { (pad[keyPath: p] && !oldPad[keyPath: p]) || (key[keyPath: p] && !oldKeys[keyPath: p]) }
-        f.pressed = Buttons(bottom: edge(\.bottom), right: edge(\.right), left: edge(\.left), top: edge(\.top), menu: edge(\.menu), padLeft: edge(\.padLeft), padRight: edge(\.padRight))
+        f.pressed = Buttons(bottom: edge(\.bottom), right: edge(\.right), left: edge(\.left), top: edge(\.top), menu: edge(\.menu), padLeft: edge(\.padLeft), padRight: edge(\.padRight), padUp: edge(\.padUp), padDown: edge(\.padDown))
         f.go = (go && !oldGo) || (pad.bottom && !oldPad.bottom)
         f.back = (key.menu && !oldKeys.menu) || (pad.right && !oldPad.right)
         oldPad = pad; oldKeys = key; oldGo = go

@@ -67,7 +67,7 @@ struct ReplayPanel: View {
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("MISSION REPLAY").font(.system(size: 20, weight: .black)).foregroundColor(cream)
-                        Text(control.game.stage.name).font(menlo(12)).foregroundColor(coral)
+                        Text(control.game.stage.name).font(menlo(12)).foregroundColor(accent)
                     }.allowsHitTesting(false)
                     Spacer()
                     Btn(control.follow ? "WHOLE MAP" : "FOLLOW JET", width: 120) { control.follow.toggle(); control.zoom = 1 }
@@ -77,7 +77,7 @@ struct ReplayPanel: View {
                 HStack(spacing: 12) {
                     Btn(control.playing ? "PAUSE" : "PLAY", primary: true, width: 80) { control.toggle() }
                     Btn("x\(Int(control.speed))", width: 56) { control.cycleSpeed() }
-                    Slider(value: Binding(get: { control.time }, set: { control.time = $0; control.playing = false }), in: 0...control.length).tint(coral)
+                    Slider(value: Binding(get: { control.time }, set: { control.time = $0; control.playing = false }), in: 0...control.length).tint(accent)
                         .accessibilityLabel("Mission time")
                     Text("\(clock(control.time)) / \(clock(control.length))").font(menlo(12)).foregroundColor(cream)
                 }.padding(.horizontal, 12).padding(.vertical, 6).background(ink.opacity(0.75))

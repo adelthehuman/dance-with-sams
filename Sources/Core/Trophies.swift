@@ -23,7 +23,7 @@ enum Trophy: String, CaseIterable {
         switch self {
         case .untouched: return "Win without taking damage"
         case .dancer: return "Win after defeating 12 missiles"
-        case .weasel: return "Win with every SAM site destroyed"
+        case .weasel: return "Win with every site at the targets destroyed"
         case .bullseye: return "Hit 2+ targets, one bomb each"
         case .quick: return "Win in 60% of par time"
         case .longHaul: return "Win stage 9 or later without landing"
@@ -35,14 +35,14 @@ enum Trophy: String, CaseIterable {
 
 extension Game {
     /// Seconds a clean run should take, including a stop at base on the longer missions.
-    var parTime: Float { 100 + 85 * Float(stage.targets) }
+    var parTime: Float { 115 + 85 * Float(stage.targets) }
 
     /// 0 to 100. Damage and slowness cost points; dodging missiles and killing sites earn some back.
     var rating: Int {
         guard outcome == .success else { return 0 }
         let slow = min(35, max(0, time - parTime) / 4)
         let bonus = min(12, Float(evaded)) + min(18, Float(samsKilled) * 6)
-        return Int(clamp(92 - damageTaken * 0.3 - slow + bonus, 0, 100))
+        return Int(clamp(92 - damageTaken * 0.3 - slow + bonus + difficulty.ratingBonus, 0, 100))
     }
     var medal: Medal {
         guard outcome == .success else { return .none }
@@ -55,7 +55,7 @@ extension Game {
         guard outcome == .success else { return t }
         if damageTaken == 0 { t.append(.untouched) }
         if evaded >= 12 { t.append(.dancer) }
-        if samsKilled == sams.count && !sams.isEmpty { t.append(.weasel) }
+        if !sams.isEmpty && !sams.contains(where: { $0.alive && !$0.ambush }) { t.append(.weasel) }
         if stage.targets >= 2 && bombsDropped <= stage.targets { t.append(.bullseye) }
         if time < parTime * 0.6 { t.append(.quick) }
         if sortie >= 9 && landings == 0 { t.append(.longHaul) }

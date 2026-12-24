@@ -21,19 +21,23 @@ final class SAMSite {
     var cooldown: Float = 0
     var reload: Float = 0
     let lockTime: Float
+    /// Guards the way out: radar off and unseen until the last target is destroyed.
+    let ambush: Bool
+    var awake: Bool
 
     var alive: Bool { state != .dead }
     var antenna: V3 { pos + V3(0, 9, 0) }
     /// A short dropout is bridged by the tracker; a longer one leaves missiles without guidance.
     var illuminating: Bool { alive && seen > 0 && lost < 1.0 }
 
-    init(pos: V3, yaw: Float, lockTime: Float) {
+    init(pos: V3, yaw: Float, lockTime: Float, ambush: Bool = false) {
+        self.ambush = ambush; awake = !ambush
         self.pos = pos; radarYaw = yaw; self.lockTime = lockTime; losTimer = abs(yaw) * 0.03
     }
 
     /// Returns true when the battery wants to launch.
     func step(_ dt: Float, _ jet: Aircraft, _ terrain: Terrain) -> Bool {
-        guard alive else { return false }
+        guard alive, awake else { return false }
         cooldown -= dt
         if rounds == 0 && spares > 0 { reload -= dt; if reload <= 0 { rounds = 3; spares -= 1 } }
         let rel = jet.pos - antenna, range = length(rel), dir = rel / max(range, 1)

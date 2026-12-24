@@ -264,7 +264,6 @@ final class OverlayView: UIView {
         }
 
         // Targets
-        let range = flatLength(game.targetCenter - j.pos)
         var shown = false, hidden: [V3] = [], labels: [CGPoint] = []
         for s in game.structures where s.primary && s.alive {
             let w = s.pos + V3(0, s.half.y, 0)
@@ -281,7 +280,13 @@ final class OverlayView: UIView {
         // One arrow is enough: the nearest target, and only when none is in view.
         if !shown, let w = hidden.min(by: { distance($0, j.pos) < distance($1, j.pos) }) { edgeArrow(g, w, amber, "TGT") }
         if game.egress && game.outcome == nil {
-            text(String(format: "EGRESS %.1f NM", max(0, game.egressRange - range) / 1852), CGPoint(x: c.x, y: bounds.height - 24), amber, size: 13, align: 0.5, back: true)
+            let e = game.exitPoint, w = V3(e.x, max(j.pos.y, 300), e.z), left = flatLength(e - j.pos) / 1852
+            if let p = project(w), bounds.insetBy(dx: 30, dy: 45).contains(p) {
+                line(g, [CGPoint(x: p.x - 9, y: p.y), CGPoint(x: p.x, y: p.y - 9), CGPoint(x: p.x + 9, y: p.y)], amber, 2)
+                line(g, [CGPoint(x: p.x - 9, y: p.y + 7), CGPoint(x: p.x, y: p.y - 2), CGPoint(x: p.x + 9, y: p.y + 7)], amber, 2)
+                text(String(format: "EXIT %.1f", left), CGPoint(x: p.x, y: p.y - 18), amber, size: 11, align: 0.5)
+            } else { edgeArrow(g, w, amber, "EXIT") }
+            text(String(format: "EGRESS %03d  %.1f NM", game.exitDegrees, left), CGPoint(x: c.x, y: bounds.height - 24), amber, size: 13, align: 0.5, back: true)
         }
 
         // Bomb fall line and pipper
@@ -409,7 +414,12 @@ final class OverlayView: UIView {
         let n = plot(j.pos + V3(0, 0, -90000)).0
         text("N", n, dim, size: 9, align: 0.5)
         let blink = Int(game.time * 6) % 2 == 0
-        for s in game.sams where s.alive {
+        if game.egress && game.outcome == nil {      // the way out
+            let p = plot(game.exitPoint).0
+            line(g, [c, p], amber.withAlphaComponent(0.6))
+            text("E", p, amber, size: 12, align: 0.5)
+        }
+        for s in game.sams where s.alive && s.awake {
             let (p, inside) = plot(s.pos)
             let col = s.state == .search ? green : (s.state == .track ? amber : red)
             if s.state != .search {

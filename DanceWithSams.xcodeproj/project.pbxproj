@@ -10,6 +10,7 @@
 		07C04F1620CBF6039A720AE3 /* FlightLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43210066D7FB6781C5A9CD43 /* FlightLog.swift */; };
 		0BE2DD0A96EE806B77685C54 /* Trophies.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0231D4D34D4DF0E05A08D4D9 /* Trophies.swift */; };
 		1154B245B27EACF47F26E5DB /* Game.swift in Sources */ = {isa = PBXBuildFile; fileRef = D795DB567EF2AF2FD8512658 /* Game.swift */; };
+		17E34AA4DDC7A91781E2E4A0 /* Difficulty.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A47ABA43AD56B52C0D1638B /* Difficulty.swift */; };
 		20EF30D52402B5A8237621A6 /* OverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED86C870C0BDCF85608733F4 /* OverlayView.swift */; };
 		229AB163646A5943768C062A /* KeyStick.swift in Sources */ = {isa = PBXBuildFile; fileRef = AADE6A6AEFDC56353EB2BEF7 /* KeyStick.swift */; };
 		26A95C6128510CBE9A35FC0E /* ExternalInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3724AA6130E007592CC453AD /* ExternalInput.swift */; };
@@ -43,6 +44,7 @@
 		43210066D7FB6781C5A9CD43 /* FlightLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlightLog.swift; sourceTree = "<group>"; };
 		5354DEE4C1ECEAE8A335F68C /* Guns.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Guns.swift; sourceTree = "<group>"; };
 		5433C5E69CAE36F12A42925D /* Terrain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Terrain.swift; sourceTree = "<group>"; };
+		5A47ABA43AD56B52C0D1638B /* Difficulty.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Difficulty.swift; sourceTree = "<group>"; };
 		62BA3FECD17D0D4B7D4858C2 /* DanceWithSams.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = DanceWithSams.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		65EC8054191CA5181AB20E99 /* Stage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Stage.swift; sourceTree = "<group>"; };
 		8E61266154E809DC8135EB54 /* AudioEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioEngine.swift; sourceTree = "<group>"; };
@@ -95,6 +97,7 @@
 			children = (
 				92735EE054FAECA5942A7EE1 /* Acoustics.swift */,
 				158349F2E19DC4FD64C5DB3A /* Aircraft.swift */,
+				5A47ABA43AD56B52C0D1638B /* Difficulty.swift */,
 				43210066D7FB6781C5A9CD43 /* FlightLog.swift */,
 				D795DB567EF2AF2FD8512658 /* Game.swift */,
 				5354DEE4C1ECEAE8A335F68C /* Guns.swift */,
@@ -205,6 +208,7 @@
 				BD96D76FD73DAAAC047C3A5F /* Aircraft.swift in Sources */,
 				DBC1371603CD22A47D9171B2 /* App.swift in Sources */,
 				6CE690D6BF3A1A66B2E50AEF /* AudioEngine.swift in Sources */,
+				17E34AA4DDC7A91781E2E4A0 /* Difficulty.swift in Sources */,
 				26A95C6128510CBE9A35FC0E /* ExternalInput.swift in Sources */,
 				07C04F1620CBF6039A720AE3 /* FlightLog.swift in Sources */,
 				1154B245B27EACF47F26E5DB /* Game.swift in Sources */,

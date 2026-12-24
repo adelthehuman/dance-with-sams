@@ -287,8 +287,9 @@ do {
         g.step(1 / 120); if g.bombsLeft < 8 && g.bombs.isEmpty { break }
     }
     check(g.egress, "bomb released on the pipper destroys the bunker (predicted z \(pred.z))")
+    g.jet.rot = Quat(angle: -g.egressHeading, axis: V3(0, 1, 0)); g.jet.vel = g.jet.fwd * 250
     for _ in 0..<(60 * 120) where g.outcome == nil { g.input.pitch = g.jet.pitchAngle < 0.3 ? 0.2 : 0; g.step(1 / 120) }
-    check(g.outcome == .success, "leaving the area after the strike wins")
+    check(g.outcome == .success, "flying out on the egress heading wins")
 }
 do { // guided release: drop as soon as the lock appears, well off to one side
     for (alt, side) in [(Float(900), Float(200)), (400, 120), (250, 60)] {
@@ -469,8 +470,8 @@ func evade(_ g: Game, _ mission: FlightInput, _ danger: inout Bool) -> FlightInp
     return best.2 > 0 ? nil : pull(g.jet, best.1)
 }
 /// `nonstop` is a more careful pilot who never goes home: one tank, eight bombs, dry power unless threatened.
-func fly(sortie: Int, offset: Float, layout: Int, nonstop: Bool = false) -> Game {
-    let g = Game(sortie: sortie, layout: layout)
+func fly(sortie: Int, offset: Float, layout: Int, nonstop: Bool = false, level: Difficulty = botLevel) -> Game {
+    let g = Game(sortie: sortie, layout: layout, difficulty: level)
     g.jet.pos.x = offset
     var danger = false
     var tick = 0, dodge: FlightInput?
@@ -492,7 +493,7 @@ func fly(sortie: Int, offset: Float, layout: Int, nonstop: Bool = false) -> Game
             want = normalize(V3(d.x / flat, clamp((floor + 330 - j.pos.y) / 1200, -0.3, 0.5), d.z / flat))
             if flat < 900 { used += 1 - g.jet.fuel; if g.jet.fuel < Game.lowFuel { fuelStops += 1 }; g.jet.fuel = 1; g.jet.hp = 100; g.chaffLeft = Game.chaffLoad; g.bombsLeft = Game.bombLoad; g.time += 60; stops += 1 }
         } else {
-            let t = g.structures.filter { $0.primary && $0.alive }.min { flatLength($0.pos - j.pos) < flatLength($1.pos - j.pos) }?.pos ?? V3(j.pos.x * 9, 0, j.pos.z * 9)
+            let t = g.structures.filter { $0.primary && $0.alive }.min { flatLength($0.pos - j.pos) < flatLength($1.pos - j.pos) }?.pos ?? (g.exitPoint + g.egressDir * 1500)
             let d = t - j.pos, flat = flatLength(d)
             var floor: Float = 0
             for k in 1...12 { floor = max(floor, g.terrain.surface(j.pos + j.vel * Float(k) * 0.7)) }
@@ -519,6 +520,7 @@ func fly(sortie: Int, offset: Float, layout: Int, nonstop: Bool = false) -> Game
     return g
 }
 var peaks: [Int: [Int]] = [:]
+let botLevel = Difficulty(rawValue: Int(ProcessInfo.processInfo.environment["LEVEL"] ?? "1")!)!      // LEVEL=0...3 flies the bots on another difficulty
 var landings: [Int: Int] = [:]
 var medals: [Int: [Int]] = [:], won: Set<String> = [], badLogs = 0, aaDamage: [Int: Float] = [:]
 var refuels: [Int: Int] = [:], burned: [Int: [Float]] = [:]
@@ -532,11 +534,11 @@ DispatchQueue.concurrentPerform(iterations: games.count) { k in
 for n in 1...sorties {
     let r = games[((n - 1) * runs)..<(n * runs)].map { $0! }
     let wins = r.filter { $0.outcome == .success }.count; if n == 1 { firstWins = wins }
-    check(wins >= 6 && peaks[n]!.contains { $0 > 1 }, "sortie \(n) is winnable (\(wins)/\(r.count)) with several sites firing together")
+    check((wins >= 6 || botLevel.rawValue > 1) && peaks[n]!.contains { $0 > 1 }, "sortie \(n) is winnable (\(wins)/\(r.count)) with several sites firing together")
     func c(_ o: Outcome) -> Int { r.filter { $0.outcome == o }.count }
     print("  bot \(n) \(Stage.number(n).name): won \(wins)/\(r.count), shot down \(c(.shotDown)), crashed \(c(.crashed)), ran out of time \(r.filter { $0.outcome == nil }.count), base stops \(landings[n]!), runs refuelled \(refuels[n]!), tanks used in wins: median \({ $0[$0.count / 2] }(burned[n]!.sorted())) max \(burned[n]!.max()!), evaded \(r.map(\.evaded).reduce(0, +)), avg \(Int(r.map(\.time).reduce(0, +)) / r.count) s, most sites firing at once \(peaks[n]!.max()!), runs with 2+ \(peaks[n]!.filter { $0 > 1 }.count)")
 }
-check(firstWins >= 22, "sortie 1 is comfortable for a simple bot")
+check(firstWins >= 22 || botLevel.rawValue > 1, "sortie 1 is comfortable for a simple bot")
 var inside = true, distinct = true, closest: Float = 1e9
 for n in 1...sorties {
     let stage = Stage.number(n), zone = SAMZone.of(stage.map)
@@ -595,4 +597,28 @@ for n in 1...sorties {
 check(strip, "the runway is flat and empty on every stage")
 check(inside, "\(sorties * 100) random layouts all stay inside their zones (closest pair \(Int(closest)) m)")
 check(distinct, "every try gets a new layout")
+do { // the way out
+    var full = true, safe = true, quiet = true, sectors = Set<Int>(), near = true
+    for d in Difficulty.allCases { for n in 1...sorties { for l in 1...12 {
+        let g = Game(sortie: n, layout: l, difficulty: d), a = g.sams.filter(\.ambush)
+        full = full && a.count == d.egressSites(n) && g.sams.count - a.count == Stage.number(n).sams + d.extraSites(n)
+        safe = safe && flatLength(g.exitPoint - Airbase.center) > 9000 && a.allSatisfy { flatLength($0.pos - Airbase.center) > SAMSite.launchRange }
+        near = near && a.allSatisfy { let q = $0.pos - g.targetCenter; return dot(q, g.egressDir) > 2500 && abs(q.x * g.egressDir.z - q.z * g.egressDir.x) < 2400 }
+        quiet = quiet && a.allSatisfy { !$0.awake && !$0.step(1, g.jet, g.terrain) }
+        sectors.insert(g.exitDegrees / 30)
+    } } }
+    check(full, "every layout gets its full set of sites on all difficulties")
+    check(safe, "the way out and its sites stay clear of the base")
+    check(near, "egress sites sit along the heading out")
+    check(quiet, "egress sites are silent until the targets are gone")
+    check(sectors.count >= 8, "the heading out varies (\(sectors.count) of 12 sectors)")
+    let g = Game(sortie: 1, layout: 5); g.guns = []
+    for i in g.structures.indices where g.structures[i].primary { g.structures[i].hp = 0 }
+    for s in g.sams where !s.ambush { s.state = .dead }
+    g.jet.pos = g.targetCenter - g.egressDir * 9500 + V3(0, 1500, 0)
+    g.step(1 / 120)
+    check(g.sams.filter(\.ambush).allSatisfy(\.awake) && g.outcome == nil, "destroying the last target wakes the egress sites; the wrong way out does not win")
+    g.jet.pos = g.exitPoint + g.egressDir * 100 + V3(0, 1500, 0); g.step(1 / 120)
+    check(g.outcome == .success, "reaching the exit wins")
+}
 exit(failures == 0 ? 0 : 1)

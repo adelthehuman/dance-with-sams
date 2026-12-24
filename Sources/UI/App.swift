@@ -16,7 +16,7 @@ struct DanceWithSamsApp: App {
 
 let cream = Color(red: 0.96, green: 0.93, blue: 0.85)
 let ink = Color(red: 0.07, green: 0.13, blue: 0.2)
-let coral = Color(red: 1, green: 0.36, blue: 0.27)
+let accent = Color(red: 0.85, green: 0.87, blue: 0.894)      // bright grey, same as the logo ring
 func menlo(_ s: CGFloat) -> Font { .custom("Menlo-Bold", fixedSize: s) }
 
 struct RootView: View {
@@ -38,6 +38,7 @@ struct RootView: View {
         ZStack {
             switch model.screen {
             case .playing: EmptyView()
+            case .title: MissionTitle(number: model.sortie, game: model.game) { model.skipTitle() }
             case .menu: if model.loading { loading } else { menu }
             case .paused: card("PAUSED") {
                 Btn("RESUME", primary: true) { model.resume() }
@@ -70,27 +71,36 @@ struct RootView: View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 14) {
-                    Image("Logo").resizable().scaledToFit().frame(width: 76, height: 76).accessibilityHidden(true)
+                    Image("Logo").resizable().scaledToFit().frame(width: 62, height: 62).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: -4) {
-                        Text("DANCE").font(.system(size: 40, weight: .black)).foregroundColor(cream)
-                        Text("WITH SAMS").font(.system(size: 26, weight: .black)).foregroundColor(coral)
+                        Text("DANCE").font(.system(size: 34, weight: .black)).foregroundColor(cream)
+                        Text("WITH SAMS").font(.system(size: 22, weight: .black)).foregroundColor(accent)
                     }
                 }
                 HStack(spacing: 8) {
                     Btn("<", width: 44) { model.select(model.sortie - 1) }.disabled(model.sortie <= 1).opacity(model.sortie <= 1 ? 0.35 : 1)
-                    Text("SORTIE \(model.sortie)/\(Game.finalSortie)").font(menlo(15)).foregroundColor(cream).frame(width: 124)
-                    Btn(">", width: 44) { model.select(model.sortie + 1) }.disabled(model.sortie >= model.available).opacity(model.sortie >= model.available ? 0.35 : 1)
+                    Text("MISSION \(model.sortie)/\(Game.finalSortie)").font(menlo(15)).foregroundColor(cream).frame(width: 124)
+                    Btn(">", width: 44) { model.select(model.sortie + 1) }.disabled(model.sortie >= model.unlocked).opacity(model.sortie >= model.unlocked ? 0.35 : 1)
                 }
                 let s = model.game.stage
                 HStack(spacing: 10) {
                 if model.medal(model.sortie) != .none { MedalIcon(medal: model.medal(model.sortie), size: 26) }
                 VStack(alignment: .leading, spacing: 1) {
                     Text(s.name).font(.system(size: 17, weight: .black)).foregroundColor(cream)
-                    Text("\(s.map.rawValue.uppercased()) / \(s.sky.rawValue.uppercased())").font(menlo(11)).foregroundColor(coral)
+                    Text("\(s.map.rawValue.uppercased()) / \(s.sky.rawValue.uppercased())").font(menlo(11)).foregroundColor(accent)
                 }
+                }
+                HStack(spacing: 4) {
+                    ForEach(Difficulty.allCases, id: \.self) { d in
+                        let on = model.difficulty == d
+                        Button { model.difficulty = d } label: {
+                            Text(d.name).font(menlo(10)).foregroundColor(on ? ink : cream)
+                                .frame(width: 54, height: 40).background(on ? cream : cream.opacity(0.14)).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
+                    }
                 }
                 Btn("FLY", primary: true) { model.start() }
-                hint("\(model.style.go): FLY   LEFT/RIGHT: SORTIE")
+                hint("\(model.style.go): FLY   ARROWS: MISSION, LEVEL")
                 HStack(spacing: 8) {
                     Btn("SETTINGS", width: 110) { model.settingsOpen = true }
                     Btn("TROPHIES", width: 110) { model.trophiesOpen = true }
@@ -119,7 +129,7 @@ struct RootView: View {
                         MedalIcon(medal: g.medal, size: 40)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(g.medal.name).font(.system(size: 18, weight: .black)).foregroundColor(g.medal.color)
-                            Text(won ? "RATING \(g.rating)/100" : "WIN TO EARN A MEDAL").font(menlo(11)).foregroundColor(cream.opacity(0.8))
+                            Text(won ? "RATING \(g.rating)/100  \(g.difficulty.name)" : "WIN TO EARN A MEDAL").font(menlo(11)).foregroundColor(cream.opacity(0.8))
                         }
                     }.padding(.bottom, 4)
                     row("TARGETS LEFT", "\(g.targetsLeft)")
@@ -131,10 +141,9 @@ struct RootView: View {
                     ForEach(model.newTrophies, id: \.self) { t in
                         Label(t.title, systemImage: t.icon).font(menlo(12)).foregroundColor(Medal.gold.color)
                     }
-                    if !model.counted { Text("DEVELOPER MODE - NOT SAVED").font(menlo(10)).foregroundColor(cream.opacity(0.7)) }
                 }
                 VStack(spacing: 8) {
-                    if won && !model.campaignDone { Btn("NEXT SORTIE", primary: true) { model.nextSortie() } }
+                    if won && !model.campaignDone { Btn("NEXT MISSION", primary: true) { model.nextSortie() } }
                     Btn(won ? "FLY AGAIN" : "TRY AGAIN", primary: !won || model.campaignDone) { model.start() }
                     Btn("REPLAY") { model.openReplay() }
                     Btn("TITLE SCREEN") { model.toMenu() }
@@ -145,7 +154,7 @@ struct RootView: View {
     }
     private func clock(_ t: Float) -> String { String(format: "%d:%02d", Int(t) / 60, Int(t) % 60) }
     private func row(_ a: String, _ b: String) -> some View {
-        HStack { Text(a); Spacer(); Text(b).foregroundColor(coral) }.font(menlo(13)).foregroundColor(cream).frame(width: 236)
+        HStack { Text(a); Spacer(); Text(b).foregroundColor(accent) }.font(menlo(13)).foregroundColor(cream).frame(width: 236)
     }
     private func card<C: View>(_ title: String, @ViewBuilder _ content: () -> C) -> some View {
         VStack(spacing: 9) {
@@ -153,6 +162,37 @@ struct RootView: View {
             content()
         }
         .padding(22).background(ink.opacity(0.92))
+    }
+}
+
+/// Opening card for a mission: a line sweeps across, then the number and name slide in on either side of it.
+struct MissionTitle: View {
+    let number: Int, game: Game, skip: () -> Void
+    @State private var line = false
+    @State private var words = false
+    @State private var gone = false
+    @Environment(\.accessibilityReduceMotion) private var still
+    var body: some View {
+        let s = game.stage, slide: CGFloat = still ? 0 : 90
+        ZStack {
+            Color(red: 0.02, green: 0.04, blue: 0.07).ignoresSafeArea()
+            VStack(alignment: .leading, spacing: 0) {
+                Text(String(format: "MISSION %02d", number)).font(menlo(20)).tracking(9).foregroundColor(accent)
+                    .offset(x: words ? 0 : -slide).opacity(words ? 1 : 0)
+                Rectangle().fill(cream).frame(height: 2).scaleEffect(x: line ? 1 : 0, anchor: .leading).padding(.vertical, 9)
+                Text(s.name).font(.system(size: 58, weight: .black)).italic().lineLimit(1).minimumScaleFactor(0.5).foregroundColor(cream)
+                    .offset(x: words ? 0 : slide).opacity(words ? 1 : 0)
+                Text("\(s.map.rawValue.uppercased()) / \(s.sky.rawValue.uppercased())   \(game.targetsLeft) TARGET\(game.targetsLeft == 1 ? "" : "S")   \(game.difficulty.name)")
+                    .font(menlo(12)).foregroundColor(cream.opacity(0.75)).padding(.top, 6).opacity(words ? 1 : 0)
+            }.frame(maxWidth: 560).padding(.horizontal, 40)
+        }
+        .opacity(gone ? 0 : 1).contentShape(Rectangle()).onTapGesture(perform: skip)
+        .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
+        .onAppear {
+            withAnimation(.easeOut(duration: 0.45)) { line = true }
+            withAnimation(.easeOut(duration: 0.4).delay(0.3)) { words = true }
+            withAnimation(.easeIn(duration: 0.4).delay(Double(GameModel.titleLength) - 0.45)) { gone = true }
+        }
     }
 }
 
@@ -164,7 +204,7 @@ struct Btn: View {
     var body: some View {
         Button(action: action) {
             Text(title).font(menlo(15)).foregroundColor(primary ? ink : cream)
-                .frame(width: width, height: 44).background(primary ? coral : cream.opacity(0.14)).contentShape(Rectangle())
+                .frame(width: width, height: 44).background(primary ? accent : cream.opacity(0.14)).contentShape(Rectangle())
         }.buttonStyle(.plain)
     }
 }
@@ -189,7 +229,6 @@ struct SettingsPanel: View {
                         item("PS1 dithering", "15-bit colour, 4x4 dot pattern.", $model.dither).disabled(model.sharp).opacity(model.sharp ? 0.4 : 1)
                         item("Vertex wobble", "PS1-style jittery edges.", $model.wobble).disabled(model.sharp).opacity(model.sharp ? 0.4 : 1)
                         item("Sound", "Engine, missiles and explosions.", $model.sound)
-                        if GameModel.hasDevMenu { item("Developer mode", "Pick any mission.", $model.devMode) }
                     }
                 }
                 Btn("DONE", primary: true, width: 586, action: close)
@@ -202,7 +241,7 @@ struct SettingsPanel: View {
                 Text(t).font(menlo(13)).foregroundColor(cream)
                 if let d = d { Text(d).font(.system(size: 11)).foregroundColor(cream.opacity(0.7)) }
             }
-        }.tint(coral).frame(width: 280)
+        }.tint(Color(white: 0.58)).frame(width: 280)
     }
 }
 

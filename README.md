@@ -2,11 +2,16 @@
 
 A PS1-style 3D jet game for iPhone and Mac. Fly a swing-wing fighter through rings of lead-tracking SAM sites, drop guided bombs on the targets and get out alive.
 
+![Title screen](Docs/menu.jpg)
+![Mission title](Docs/mission.jpg)
 ![Sharper graphics](Docs/sharp.jpg)
 ![PS1 look](Docs/retro.jpg)
+![The way out, guarded by SAMs](Docs/dusk.jpg)
 
 - 13 stages: islands, desert, river, snow, ocean and cities, by day, dusk, night, rain, fog and thunderstorm
 - SAMs that lead their target, turn harder the faster they fly, and can be out-turned, notched, hidden from behind terrain or fooled with chaff
+- Four difficulties: Easy, Medium, Hard and Top Gun
+- A random heading out on every try, guarded by SAM sites that wake up once the targets are down
 - SAM sites move on every try; later stages add moving targets, AA guns and flak
 - Landing to rearm, repair and refuel, plus mission replays, medals and trophies
 - PS1 look with dithering and vertex wobble, or full-resolution graphics on the Mac
@@ -25,7 +30,7 @@ Both are on the [Releases](../../releases/latest) page.
 |---|---|---|---|---|---|
 | Fly | Left stick | Left stick | Left stick | WASD | Left stick or tilt |
 | Power | RT / LT | R2 / L2 | ZR / ZL | Up / Down | Slider |
-| Rudder | LB / RB | L1 / R1 | L / R | Q / E | RUD buttons |
+| Rudder | LB / RB | L1 / R1 | L / R | Left / Right | RUD buttons |
 | Bomb | B | Circle | A | Space | BOMB |
 | Chaff | A | Cross | B | Shift | CHAFF |
 | Map range | X | Square | Y | M | Tap the map |
@@ -38,4 +43,4 @@ The bottom of the power range is the speed brake. Landing gear is automatic.
 
 Open `DanceWithSams.xcodeproj` in Xcode. For iPhone, choose your own team under Signing & Capabilities and use your own bundle identifier; for the Mac, pick the "My Mac (Mac Catalyst)" destination. The project file is generated from `project.yml` with [XcodeGen](https://github.com/yonaskolb/XcodeGen).
 
-`Tests/run.sh` runs the simulation checks, including test pilots that fly every stage.
+`Tests/run.sh` runs the simulation checks, including test pilots that fly every stage on Medium. `LEVEL=0` to `LEVEL=3` picks Easy, Medium, Hard or Top Gun.
