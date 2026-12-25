@@ -5,11 +5,88 @@
 #endif
 #include <windows.h>
 #include <mmsystem.h>
+#include <mmreg.h>
+#include <mmdeviceapi.h>
+#include <audioclient.h>
+#include "../render/com_ptr.hpp"
 #include <vector>
 #include <cmath>
+#include <cstring>
 #include <algorithm>
 
 namespace dws {
+
+namespace {
+
+constexpr GUID kSubPcm = {
+    0x00000001, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}
+};
+constexpr GUID kSubIeeeFloat = {
+    0x00000003, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}
+};
+
+struct SynthState {
+    uint32_t seed = 22222u;
+    float hold = 0.0f;
+    float t = 0.0f;
+    float lp = 0.0f, lp2 = 0.0f;
+    float boomLP = 0.0f, boomVal = 0.0f, clickVal = 0.0f;
+    float level = 0.0f, ab = 0.0f, ph1 = 0.0f, whine = 0.0f;
+    HissVoice v0, v1, v2;
+    double phase = 1.0; // trigger first sample immediately
+};
+
+struct AvrtGuard {
+    HMODULE mod = nullptr;
+    HANDLE task = nullptr;
+    using SetFn = HANDLE(WINAPI*)(LPCWSTR, LPDWORD);
+    using RevertFn = BOOL(WINAPI*)(HANDLE);
+    RevertFn revertFn = nullptr;
+
+    AvrtGuard() {
+        mod = LoadLibraryW(L"avrt.dll");
+        if (mod) {
+            auto setFn = reinterpret_cast<SetFn>(reinterpret_cast<void*>(GetProcAddress(mod, "AvSetMmThreadCharacteristicsW")));
+            revertFn = reinterpret_cast<RevertFn>(reinterpret_cast<void*>(GetProcAddress(mod, "AvRevertMmThreadCharacteristics")));
+            if (setFn) {
+                DWORD idx = 0;
+                task = setFn(L"Pro Audio", &idx);
+            }
+        }
+        if (!task) {
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+        }
+    }
+
+    ~AvrtGuard() {
+        if (task && revertFn) revertFn(task);
+        if (mod) FreeLibrary(mod);
+    }
+};
+
+enum class SampleFmt { Float32, Int16, Unsupported };
+
+SampleFmt detectFormat(const WAVEFORMATEX* wfx) {
+    if (!wfx) return SampleFmt::Unsupported;
+    if (wfx->wFormatTag == WAVE_FORMAT_IEEE_FLOAT && wfx->wBitsPerSample == 32) {
+        return SampleFmt::Float32;
+    }
+    if (wfx->wFormatTag == WAVE_FORMAT_PCM && wfx->wBitsPerSample == 16) {
+        return SampleFmt::Int16;
+    }
+    if (wfx->wFormatTag == WAVE_FORMAT_EXTENSIBLE && wfx->cbSize >= 22) {
+        const auto* ext = reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(wfx);
+        if (std::memcmp(&ext->SubFormat, &kSubIeeeFloat, sizeof(GUID)) == 0 && wfx->wBitsPerSample == 32) {
+            return SampleFmt::Float32;
+        }
+        if (std::memcmp(&ext->SubFormat, &kSubPcm, sizeof(GUID)) == 0 && wfx->wBitsPerSample == 16) {
+            return SampleFmt::Int16;
+        }
+    }
+    return SampleFmt::Unsupported;
+}
+
+} // namespace
 
 void AudioEngine::start() {
     bool expected = false;
@@ -23,127 +100,222 @@ void AudioEngine::stop() {
 }
 
 void AudioEngine::renderLoop() {
-    constexpr int kRate = 44100;
-    constexpr int kNumBufs = 4;
-    constexpr int kBufFrames = 512;
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    AvrtGuard avrt;
 
-    WAVEFORMATEX wfx{};
-    wfx.wFormatTag = WAVE_FORMAT_PCM;
-    wfx.nChannels = 1;
-    wfx.nSamplesPerSec = kRate;
-    wfx.wBitsPerSample = 16;
-    wfx.nBlockAlign = wfx.nChannels * (wfx.wBitsPerSample / 8);
-    wfx.nAvgBytesPerSec = wfx.nSamplesPerSec * wfx.nBlockAlign;
+    SynthState st;
+    constexpr double kSynthRate = 11025.0;
+    constexpr float kSynthDt = static_cast<float>(1.0 / kSynthRate);
 
-    HANDLE evt = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    HWAVEOUT hwo = nullptr;
-    if (waveOutOpen(&hwo, WAVE_MAPPER, &wfx, reinterpret_cast<DWORD_PTR>(evt), 0, CALLBACK_EVENT) != MMSYSERR_NOERROR) {
-        if (evt) CloseHandle(evt);
-        return;
-    }
+    auto tickSynth = [&]() -> float {
+        st.seed = st.seed * 1664525u + 1013904223u;
+        float n = static_cast<float>(st.seed >> 16) / 32768.0f - 1.0f;
+        st.level += (engineLevel.load(std::memory_order_relaxed) - st.level) * 0.0008f;
+        st.ab += (afterburner.load(std::memory_order_relaxed) - st.ab) * 0.0006f;
 
-    std::vector<int16_t> pcm(kNumBufs * kBufFrames, 0);
-    WAVEHDR hdrs[kNumBufs]{};
-    for (int b = 0; b < kNumBufs; ++b) {
-        hdrs[b].lpData = reinterpret_cast<LPSTR>(pcm.data() + b * kBufFrames);
-        hdrs[b].dwBufferLength = kBufFrames * sizeof(int16_t);
-        waveOutPrepareHeader(hwo, &hdrs[b], sizeof(WAVEHDR));
-    }
+        float bt = boomTrigger_.exchange(0.0f, std::memory_order_relaxed);
+        if (bt > 0.0f) st.boomVal = std::max(st.boomVal, bt);
+        float ct = clickTrigger_.exchange(0.0f, std::memory_order_relaxed);
+        if (ct > 0.0f) st.clickVal = 1.0f;
 
-    uint32_t seed = 22222u;
-    float hold = 0.0f, t = 0.0f;
-    uint64_t count = 0;
-    float lp = 0.0f, lp2 = 0.0f, boomLP = 0.0f, boomVal = 0.0f, clickVal = 0.0f;
-    float level = 0.0f, ab = 0.0f, ph1 = 0.0f, whine = 0.0f;
-    HissVoice v0, v1, v2;
-    constexpr float dt = 4.0f / static_cast<float>(kRate);
+        st.lp += (n - st.lp) * (0.08f + 0.2f * st.level);
+        st.lp2 += (n - st.lp2) * 0.03f;
+        st.whine += (500.0f + 1500.0f * st.level) * kSynthDt;
+        st.whine -= std::floor(st.whine);
 
-    auto fill = [&](int16_t* out) {
-        for (int i = 0; i < kBufFrames; ++i) {
-            if ((count & 3) == 0) {
-                seed = seed * 1664525u + 1013904223u;
-                float n = static_cast<float>(seed >> 16) / 32768.0f - 1.0f;
-                level += (engineLevel.load(std::memory_order_relaxed) - level) * 0.0008f;
-                ab += (afterburner.load(std::memory_order_relaxed) - ab) * 0.0006f;
+        float x = st.lp * 0.22f * st.level + st.lp2 * 0.9f * st.ab + std::sin(st.whine * 2.0f * kPi) * 0.012f * st.level;
+        x += (n - st.lp) * 0.05f * rain.load(std::memory_order_relaxed);
 
-                float bt = boomTrigger_.exchange(0.0f, std::memory_order_relaxed);
-                if (bt > 0.0f) boomVal = std::max(boomVal, bt);
-                float ct = clickTrigger_.exchange(0.0f, std::memory_order_relaxed);
-                if (ct > 0.0f) clickVal = 1.0f;
+        float h0l = hiss_[0].load(std::memory_order_relaxed), h0p = hiss_[1].load(std::memory_order_relaxed);
+        float h1l = hiss_[2].load(std::memory_order_relaxed), h1p = hiss_[3].load(std::memory_order_relaxed);
+        float h2l = hiss_[4].load(std::memory_order_relaxed), h2p = hiss_[5].load(std::memory_order_relaxed);
+        x += (st.v0.next(n, h0l, h0p) + st.v1.next(n, h1l, h1p) + st.v2.next(n, h2l, h2p)) * 0.5f;
 
-                lp += (n - lp) * (0.08f + 0.2f * level);
-                lp2 += (n - lp2) * 0.03f;
-                whine += (500.0f + 1500.0f * level) * dt;
-                whine -= std::floor(whine);
+        st.boomLP += (n - st.boomLP) * (0.02f + 0.12f * st.boomVal);
+        x += st.boomLP * st.boomVal * 1.6f;
+        st.boomVal *= 0.99985f;
+        if (st.boomVal < 0.01f) st.boomVal = 0.0f;
 
-                float x = lp * 0.22f * level + lp2 * 0.9f * ab + std::sin(whine * 2.0f * kPi) * 0.012f * level;
-                x += (n - lp) * 0.05f * rain.load(std::memory_order_relaxed);
+        x += (n * 0.2f + std::sin(st.t * 2.0f * kPi * 110.0f) * 0.3f) * st.clickVal;
+        st.clickVal *= 0.9985f;
 
-                float h0l = hiss_[0].load(std::memory_order_relaxed), h0p = hiss_[1].load(std::memory_order_relaxed);
-                float h1l = hiss_[2].load(std::memory_order_relaxed), h1p = hiss_[3].load(std::memory_order_relaxed);
-                float h2l = hiss_[4].load(std::memory_order_relaxed), h2p = hiss_[5].load(std::memory_order_relaxed);
-                x += (v0.next(n, h0l, h0p) + v1.next(n, h1l, h1p) + v2.next(n, h2l, h2p)) * 0.5f;
+        st.t += kSynthDt;
+        if (st.t > 60.0f) st.t = 0.0f;
 
-                boomLP += (n - boomLP) * (0.02f + 0.12f * boomVal);
-                x += boomLP * boomVal * 1.6f;
-                boomVal *= 0.99985f;
-                if (boomVal < 0.01f) boomVal = 0.0f;
+        float freq = 0.0f, gate = 1.0f;
+        switch (static_cast<Tone>(tone.load(std::memory_order_relaxed))) {
+            case Tone::None: gate = 0.0f; break;
+            case Tone::Tracked:
+                freq = 780.0f;
+                gate = std::fmod(st.t * 3.0f, 1.0f) < 0.3f ? 0.5f : 0.0f;
+                break;
+            case Tone::Launch:
+                freq = std::fmod(st.t * 9.0f, 1.0f) < 0.5f ? 1250.0f : 880.0f;
+                break;
+            case Tone::PullUp:
+                freq = 420.0f + 500.0f * std::fmod(st.t * 2.5f, 1.0f);
+                break;
+        }
+        st.ph1 += freq * kSynthDt;
+        st.ph1 -= std::floor(st.ph1);
+        float ph2 = st.ph1 < 0.5f ? 1.0f : -1.0f;
+        x += ph2 * 0.07f * gate;
 
-                x += (n * 0.2f + std::sin(t * 2.0f * kPi * 110.0f) * 0.3f) * clickVal;
-                clickVal *= 0.9985f;
+        st.hold = muted.load(std::memory_order_relaxed)
+            ? 0.0f
+            : clampf(std::round(x * 128.0f) / 128.0f, -0.9f, 0.9f);
+        return st.hold;
+    };
 
-                t += dt;
-                if (t > 60.0f) t = 0.0f;
-
-                float freq = 0.0f, gate = 1.0f;
-                switch (static_cast<Tone>(tone.load(std::memory_order_relaxed))) {
-                    case Tone::None: gate = 0.0f; break;
-                    case Tone::Tracked:
-                        freq = 780.0f;
-                        gate = std::fmod(t * 3.0f, 1.0f) < 0.3f ? 0.5f : 0.0f;
-                        break;
-                    case Tone::Launch:
-                        freq = std::fmod(t * 9.0f, 1.0f) < 0.5f ? 1250.0f : 880.0f;
-                        break;
-                    case Tone::PullUp:
-                        freq = 420.0f + 500.0f * std::fmod(t * 2.5f, 1.0f);
-                        break;
+    auto renderFrames = [&](BYTE* data, UINT32 frames, UINT32 sampleRate, UINT32 channels, SampleFmt fmt) {
+        const double step = kSynthRate / static_cast<double>(sampleRate);
+        if (fmt == SampleFmt::Float32) {
+            auto* out = reinterpret_cast<float*>(data);
+            for (UINT32 i = 0; i < frames; ++i) {
+                while (st.phase >= 1.0) {
+                    st.phase -= 1.0;
+                    tickSynth();
                 }
-                ph1 += freq * dt;
-                ph1 -= std::floor(ph1);
-                float ph2 = ph1 < 0.5f ? 1.0f : -1.0f;
-                x += ph2 * 0.07f * gate;
-
-                hold = muted.load(std::memory_order_relaxed)
-                    ? 0.0f
-                    : clampf(std::round(x * 128.0f) / 128.0f, -0.9f, 0.9f);
+                st.phase += step;
+                float s = st.hold * 0.8f;
+                if (channels == 1) {
+                    out[i] = s;
+                } else {
+                    float* dst = out + i * channels;
+                    dst[0] = s;
+                    dst[1] = s;
+                    for (UINT32 c = 2; c < channels; ++c) dst[c] = 0.0f;
+                }
             }
-            ++count;
-            out[i] = static_cast<int16_t>(hold * 0.8f * 32767.0f);
+        } else {
+            auto* out = reinterpret_cast<int16_t*>(data);
+            for (UINT32 i = 0; i < frames; ++i) {
+                while (st.phase >= 1.0) {
+                    st.phase -= 1.0;
+                    tickSynth();
+                }
+                st.phase += step;
+                int16_t s = static_cast<int16_t>(st.hold * 0.8f * 32767.0f);
+                if (channels == 1) {
+                    out[i] = s;
+                } else {
+                    int16_t* dst = out + i * channels;
+                    dst[0] = s;
+                    dst[1] = s;
+                    for (UINT32 c = 2; c < channels; ++c) dst[c] = 0;
+                }
+            }
         }
     };
 
-    for (int b = 0; b < kNumBufs; ++b) {
-        fill(pcm.data() + b * kBufFrames);
-        waveOutWrite(hwo, &hdrs[b], sizeof(WAVEHDR));
-    }
-
+    // Native WASAPI shared-mode event-driven loop (auto-recovers on device switch/unplug)
     while (running_.load(std::memory_order_relaxed)) {
-        WaitForSingleObject(evt, 50);
-        for (int b = 0; b < kNumBufs; ++b) {
-            if (hdrs[b].dwFlags & WHDR_DONE) {
-                fill(pcm.data() + b * kBufFrames);
-                waveOutWrite(hwo, &hdrs[b], sizeof(WAVEHDR));
+        ComPtr<IMMDeviceEnumerator> enumerator;
+        ComPtr<IMMDevice> device;
+        ComPtr<IAudioClient> client;
+        ComPtr<IAudioRenderClient> renderClient;
+        WAVEFORMATEX* mixFmt = nullptr;
+        HANDLE evt = nullptr;
+
+        bool ok = SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                                             IID_PPV_ARGS(enumerator.GetAddressOf()))) &&
+                  SUCCEEDED(enumerator->GetDefaultAudioEndpoint(eRender, eConsole, device.GetAddressOf())) &&
+                  SUCCEEDED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+                                             reinterpret_cast<void**>(client.GetAddressOf()))) &&
+                  SUCCEEDED(client->GetMixFormat(&mixFmt)) &&
+                  mixFmt != nullptr;
+
+        SampleFmt fmt = ok ? detectFormat(mixFmt) : SampleFmt::Unsupported;
+        WAVEFORMATEX fallbackFmt{};
+        const WAVEFORMATEX* useFmt = mixFmt;
+        DWORD streamFlags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
+
+        if (ok && fmt == SampleFmt::Unsupported) {
+            fallbackFmt.wFormatTag = WAVE_FORMAT_IEEE_FLOAT;
+            fallbackFmt.nChannels = 2;
+            fallbackFmt.nSamplesPerSec = 48000;
+            fallbackFmt.wBitsPerSample = 32;
+            fallbackFmt.nBlockAlign = 8;
+            fallbackFmt.nAvgBytesPerSec = 48000 * 8;
+            useFmt = &fallbackFmt;
+            fmt = SampleFmt::Float32;
+            streamFlags |= AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+        }
+
+        if (ok) {
+            REFERENCE_TIME defPeriod = 0, minPeriod = 0;
+            client->GetDevicePeriod(&defPeriod, &minPeriod);
+            REFERENCE_TIME bufDur = std::max<REFERENCE_TIME>(600000, defPeriod * 4); // >= 60 ms cushion
+            HRESULT hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, streamFlags, bufDur, 0, useFmt, nullptr);
+            if (FAILED(hr) && (streamFlags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK)) {
+                // Retry without event callback (timer-driven fallback) if driver rejects event mode
+                streamFlags &= ~AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
+                hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, streamFlags, bufDur, 0, useFmt, nullptr);
             }
+            ok = SUCCEEDED(hr) && SUCCEEDED(client->GetService(IID_PPV_ARGS(renderClient.GetAddressOf())));
+        }
+
+        if (!ok) {
+            if (mixFmt) CoTaskMemFree(mixFmt);
+            Sleep(250);
+            continue;
+        }
+
+        UINT32 bufFrames = 0;
+        client->GetBufferSize(&bufFrames);
+        const UINT32 sampleRate = useFmt->nSamplesPerSec;
+        const UINT32 channels = std::max<UINT32>(1, useFmt->nChannels);
+        const bool eventDriven = (streamFlags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK) != 0;
+
+        if (eventDriven) {
+            evt = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+            if (!evt || FAILED(client->SetEventHandle(evt))) {
+                if (evt) { CloseHandle(evt); evt = nullptr; }
+                CoTaskMemFree(mixFmt);
+                Sleep(250);
+                continue;
+            }
+        }
+
+        // Pre-fill initial buffer before starting the stream
+        BYTE* data = nullptr;
+        if (bufFrames > 0 && SUCCEEDED(renderClient->GetBuffer(bufFrames, &data))) {
+            renderFrames(data, bufFrames, sampleRate, channels, fmt);
+            renderClient->ReleaseBuffer(bufFrames, 0);
+        }
+
+        if (SUCCEEDED(client->Start())) {
+            while (running_.load(std::memory_order_relaxed)) {
+                if (eventDriven) {
+                    WaitForSingleObject(evt, 50);
+                } else {
+                    Sleep(10);
+                }
+                if (!running_.load(std::memory_order_relaxed)) break;
+
+                UINT32 padding = 0;
+                HRESULT hr = client->GetCurrentPadding(&padding);
+                if (FAILED(hr)) break; // e.g. AUDCLNT_E_DEVICE_INVALIDATED -> reopen
+                if (padding >= bufFrames) continue;
+
+                UINT32 avail = bufFrames - padding;
+                hr = renderClient->GetBuffer(avail, &data);
+                if (FAILED(hr)) break;
+                renderFrames(data, avail, sampleRate, channels, fmt);
+                hr = renderClient->ReleaseBuffer(avail, 0);
+                if (FAILED(hr)) break;
+            }
+            client->Stop();
+        }
+
+        if (evt) CloseHandle(evt);
+        if (mixFmt) CoTaskMemFree(mixFmt);
+        if (running_.load(std::memory_order_relaxed)) {
+            Sleep(150); // brief backoff before re-acquiring audio endpoint
         }
     }
 
-    waveOutReset(hwo);
-    for (int b = 0; b < kNumBufs; ++b) {
-        waveOutUnprepareHeader(hwo, &hdrs[b], sizeof(WAVEHDR));
-    }
-    waveOutClose(hwo);
-    if (evt) CloseHandle(evt);
+    CoUninitialize();
 }
 
 } // namespace dws
