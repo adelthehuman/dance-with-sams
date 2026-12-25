@@ -43,11 +43,13 @@ struct Structure {
     enum class Kind { Bunker, Silo, Hangar, Tower, Ship, Tank, Truck };
     Kind kind;
     V3 pos;
+    V3 prevPos;
     V3 half;
     float hp = 100.0f;
     bool primary = false;
     std::optional<Route> route;
     float yaw = 0.0f;
+    float prevYaw = 0.0f;
 
     bool alive() const { return hp > 0.0f; }
 
@@ -67,6 +69,7 @@ struct Structure {
 
 struct Bomb {
     V3 pos;
+    V3 prevPos;
     V3 vel;
     float age = 0.0f;
     std::optional<V3> aim;
@@ -145,6 +148,12 @@ public:
     Terrain terrain;
     V3 targetCenter{};
     Aircraft jet;
+    V3 prevJetPos{};
+    Quat prevJetRot = Quat::identity();
+    float renderAlpha() const { return attract ? 1.0f : clampf(acc_ * 120.0f, 0.0f, 1.0f); }
+    V3 renderJetPos() const { float a = renderAlpha(); return prevJetPos + (jet.pos - prevJetPos) * a; }
+    Quat renderJetRot() const { return slerp(prevJetRot, jet.rot, renderAlpha()); }
+    float renderTime() const { return attract ? time : (time - (1.0f - renderAlpha()) * (1.0f / 120.0f)); }
     std::vector<std::unique_ptr<SAMSite>> sams;
     std::vector<std::unique_ptr<Missile>> missiles;
     std::vector<std::unique_ptr<AAGun>> guns;

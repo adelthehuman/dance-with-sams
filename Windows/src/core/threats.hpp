@@ -93,6 +93,7 @@ public:
 
 struct Decoy {
     V3 pos;
+    V3 prevPos;
     V3 vel;
     float age = 0.0f;
     Decoy(const V3& p, const V3& v) : pos(p), vel(v) {}
@@ -123,6 +124,7 @@ public:
     static constexpr float kFuzeRadius = 12.0f;
 
     V3 pos;
+    V3 prevPos;
     V3 vel;
     float age = 0.0f;
     bool guiding = true;
@@ -147,6 +149,7 @@ public:
 
     Missile(SAMSite* site_, const V3& aim) : site(site_) {
         pos = site->pos + V3{0.0f, 7.0f, 0.0f};
+        prevPos = pos;
         V3 d = normalize(aim - pos);
         d.y = std::max(d.y, 0.32f);
         vel = normalize(d) * 45.0f;

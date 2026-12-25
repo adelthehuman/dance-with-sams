@@ -11,6 +11,8 @@
 #include "../render/com_ptr.hpp"
 #include <string>
 #include <vector>
+#include <unordered_map>
+#include <cstdint>
 #include <functional>
 #include "model.hpp"
 #include "../render/renderer.hpp"
@@ -20,6 +22,7 @@ namespace dws {
 class HudAndUI {
 public:
     bool init(ID3D11Device* device, IDXGISwapChain* swapChain, HINSTANCE hInst);
+    void releaseBackbuffer();
     void onResize(ID3D11Texture2D* backBuffer, int backW, int backH);
 
     void onExternalPress(const ExternalPress& p);
@@ -60,6 +63,7 @@ private:
     ComPtr<ID2D1SolidColorBrush> hudBrush_;
     ComPtr<ID2D1StrokeStyle> dashStyle_;
     ComPtr<ID2D1StrokeStyle> dashStyleLong_;
+    std::unordered_map<uint64_t, ComPtr<IDWriteTextFormat>> formatCache_;
 
     int backW_ = 1280, backH_ = 720;
     int hudTexW_ = 0, hudTexH_ = 0;
@@ -93,8 +97,8 @@ private:
     void cycleRange();
 
     // Drawing helpers
-    ComPtr<IDWriteTextFormat> makeFormat(const wchar_t* family, float size, DWRITE_FONT_WEIGHT weight,
-                                         DWRITE_FONT_STYLE style = DWRITE_FONT_STYLE_NORMAL);
+    IDWriteTextFormat* makeFormat(const wchar_t* family, float size, DWRITE_FONT_WEIGHT weight,
+                                  DWRITE_FONT_STYLE style = DWRITE_FONT_STYLE_NORMAL);
     void drawText(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, const std::string& s,
                   float x, float y, D2D1_COLOR_F col, float size = 11.0f, float alignX = 0.0f,
                   bool back = false, bool blackFont = false, bool italic = false, float tracking = 0.0f);

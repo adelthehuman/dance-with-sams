@@ -40,40 +40,58 @@ V2 ExternalInput::deadZone(const V2& v) {
     return (v / l) * std::min(1.0f, (l - dead) / (0.95f - dead));
 }
 
-bool ExternalInput::pollGamepad(Buttons& pad, V2& stick, float& rudder, float& power, ControlStyle& outKind) {
-    if (gXInputGetState) {
-        for (DWORD idx = 0; idx < 4; ++idx) {
-            XINPUT_STATE st{};
-            if (gXInputGetState(idx, &st) == ERROR_SUCCESS) {
-                const auto& g = st.Gamepad;
-                outKind = ControlStyle::Xbox;
-                pad.bottom = (g.wButtons & XINPUT_GAMEPAD_A) != 0;
-                pad.right  = (g.wButtons & XINPUT_GAMEPAD_B) != 0;
-                pad.left   = (g.wButtons & XINPUT_GAMEPAD_X) != 0;
-                pad.top    = (g.wButtons & XINPUT_GAMEPAD_Y) != 0;
-                pad.menu   = (g.wButtons & (XINPUT_GAMEPAD_START | XINPUT_GAMEPAD_BACK)) != 0;
-                pad.padLeft  = (g.wButtons & XINPUT_GAMEPAD_DPAD_LEFT) != 0;
-                pad.padRight = (g.wButtons & XINPUT_GAMEPAD_DPAD_RIGHT) != 0;
-                pad.padUp    = (g.wButtons & XINPUT_GAMEPAD_DPAD_UP) != 0;
-                pad.padDown  = (g.wButtons & XINPUT_GAMEPAD_DPAD_DOWN) != 0;
+bool ExternalInput::pollGamepad(float dt, Buttons& pad, V2& stick, float& rudder, float& power, ControlStyle& outKind) {
+    probeCooldown_ -= dt;
+    bool shouldProbe = (probeCooldown_ <= 0.0f);
+    if (shouldProbe) probeCooldown_ = 1.0f;
 
-                float lx = static_cast<float>(g.sThumbLX) / 32767.0f;
-                float ly = static_cast<float>(g.sThumbLY) / 32767.0f;
-                stick = deadZone({lx, -ly});
-                rudder = ((g.wButtons & XINPUT_GAMEPAD_RIGHT_SHOULDER) ? 1.0f : 0.0f)
-                       - ((g.wButtons & XINPUT_GAMEPAD_LEFT_SHOULDER) ? 1.0f : 0.0f);
-                power = (static_cast<float>(g.bRightTrigger) - static_cast<float>(g.bLeftTrigger)) / 255.0f;
-                if (std::fabs(power) < 0.06f) power = 0.0f;
+    auto readXInput = [&](DWORD idx) -> bool {
+        if (!gXInputGetState) return false;
+        XINPUT_STATE st{};
+        if (gXInputGetState(idx, &st) != ERROR_SUCCESS) return false;
+        const auto& g = st.Gamepad;
+        outKind = ControlStyle::Xbox;
+        pad.bottom = (g.wButtons & XINPUT_GAMEPAD_A) != 0;
+        pad.right  = (g.wButtons & XINPUT_GAMEPAD_B) != 0;
+        pad.left   = (g.wButtons & XINPUT_GAMEPAD_X) != 0;
+        pad.top    = (g.wButtons & XINPUT_GAMEPAD_Y) != 0;
+        pad.menu   = (g.wButtons & (XINPUT_GAMEPAD_START | XINPUT_GAMEPAD_BACK)) != 0;
+        pad.padLeft  = (g.wButtons & XINPUT_GAMEPAD_DPAD_LEFT) != 0;
+        pad.padRight = (g.wButtons & XINPUT_GAMEPAD_DPAD_RIGHT) != 0;
+        pad.padUp    = (g.wButtons & XINPUT_GAMEPAD_DPAD_UP) != 0;
+        pad.padDown  = (g.wButtons & XINPUT_GAMEPAD_DPAD_DOWN) != 0;
+
+        float lx = static_cast<float>(g.sThumbLX) / 32767.0f;
+        float ly = static_cast<float>(g.sThumbLY) / 32767.0f;
+        stick = deadZone({lx, -ly});
+        rudder = ((g.wButtons & XINPUT_GAMEPAD_RIGHT_SHOULDER) ? 1.0f : 0.0f)
+               - ((g.wButtons & XINPUT_GAMEPAD_LEFT_SHOULDER) ? 1.0f : 0.0f);
+        power = (static_cast<float>(g.bRightTrigger) - static_cast<float>(g.bLeftTrigger)) / 255.0f;
+        if (std::fabs(power) < 0.06f) power = 0.0f;
+        return true;
+    };
+
+    if (activeXInputSlot_ >= 0) {
+        if (readXInput(static_cast<DWORD>(activeXInputSlot_))) return true;
+        activeXInputSlot_ = -1;
+    } else if (shouldProbe && gXInputGetState) {
+        for (DWORD idx = 0; idx < 4; ++idx) {
+            if (readXInput(idx)) {
+                activeXInputSlot_ = static_cast<int>(idx);
+                joyConnected_ = false;
                 return true;
             }
         }
     }
+
+    if (!joyConnected_ && !shouldProbe) return false;
 
     // Fallback: WinMM joystick (catches USB/BT DualSense, DualShock, Switch Pro when not using XInput)
     JOYINFOEX ji{};
     ji.dwSize = sizeof(ji);
     ji.dwFlags = JOY_RETURNALL;
     if (joyGetPosEx(JOYSTICKID1, &ji) == JOYERR_NOERROR) {
+        joyConnected_ = true;
         JOYCAPSW caps{};
         outKind = ControlStyle::Xbox;
         if (joyGetDevCapsW(JOYSTICKID1, &caps, sizeof(caps)) == JOYERR_NOERROR) {
@@ -116,6 +134,7 @@ bool ExternalInput::pollGamepad(Buttons& pad, V2& stick, float& rudder, float& p
         }
         return true;
     }
+    joyConnected_ = false;
     return false;
 }
 
@@ -129,7 +148,7 @@ ExternalInput::Frame ExternalInput::read(float dt, bool windowFocused) {
 
     if (windowFocused) {
         ControlStyle padKind = ControlStyle::Xbox;
-        if (pollGamepad(pad, padStick, padRudder, padPower, padKind)) {
+        if (pollGamepad(dt, pad, padStick, padRudder, padPower, padKind)) {
             if (pad != oldPad_ || length(padStick) > 0.2f || padRudder != 0.0f || std::fabs(padPower) > 0.1f) {
                 style_ = padKind;
             }

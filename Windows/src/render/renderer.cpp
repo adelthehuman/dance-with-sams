@@ -37,37 +37,109 @@ GpuMesh Renderer::uploadMesh(const Builder& b) {
     return m;
 }
 
+Renderer::~Renderer() {
+    if (frameWaitable_) {
+        CloseHandle(frameWaitable_);
+        frameWaitable_ = nullptr;
+    }
+}
+
+void Renderer::waitForNextFrame() {
+    if (frameWaitable_) {
+        WaitForSingleObjectEx(frameWaitable_, 100, TRUE);
+    }
+}
+
 bool Renderer::init(HWND hwnd, int width, int height, std::string& errOut) {
     backW_ = std::max(1, width);
     backH_ = std::max(1, height);
 
-    DXGI_SWAP_CHAIN_DESC scd{};
-    scd.BufferCount = 2;
-    scd.BufferDesc.Width = static_cast<UINT>(backW_);
-    scd.BufferDesc.Height = static_cast<UINT>(backH_);
-    scd.BufferDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-    scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    scd.OutputWindow = hwnd;
-    scd.SampleDesc.Count = 1;
-    scd.Windowed = TRUE;
-    scd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
-
     UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
     D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
     D3D_FEATURE_LEVEL chosen{};
-    HRESULT hr = D3D11CreateDeviceAndSwapChain(
+    HRESULT hr = D3D11CreateDevice(
         nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, levels, 2,
-        D3D11_SDK_VERSION, &scd, swapChain_.GetAddressOf(), device_.GetAddressOf(), &chosen, ctx_.GetAddressOf());
+        D3D11_SDK_VERSION, device_.GetAddressOf(), &chosen, ctx_.GetAddressOf());
     if (FAILED(hr)) {
         // Fallback to WARP software rasterizer if no hardware GPU (e.g., headless CI/VM)
-        hr = D3D11CreateDeviceAndSwapChain(
+        hr = D3D11CreateDevice(
             nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, levels, 2,
-            D3D11_SDK_VERSION, &scd, swapChain_.GetAddressOf(), device_.GetAddressOf(), &chosen, ctx_.GetAddressOf());
+            D3D11_SDK_VERSION, device_.GetAddressOf(), &chosen, ctx_.GetAddressOf());
     }
     if (FAILED(hr)) {
         errOut = "Failed to create Direct3D 11 device.";
         return false;
     }
+
+    ComPtr<IDXGIDevice> dxgiDev;
+    ComPtr<IDXGIAdapter> adapter;
+    ComPtr<IDXGIFactory2> factory2;
+    if (FAILED(device_->QueryInterface(IID_PPV_ARGS(dxgiDev.GetAddressOf()))) ||
+        FAILED(dxgiDev->GetAdapter(adapter.GetAddressOf())) ||
+        FAILED(adapter->GetParent(IID_PPV_ARGS(factory2.GetAddressOf())))) {
+        errOut = "Failed to acquire DXGI factory.";
+        return false;
+    }
+
+    // Prefer modern DXGI Flip-Discard with a frame-latency waitable object for tear-free,
+    // low-latency pacing on 60/75/120/144+ Hz displays under DWM.
+    DXGI_SWAP_CHAIN_DESC1 scd1{};
+    scd1.Width = static_cast<UINT>(backW_);
+    scd1.Height = static_cast<UINT>(backH_);
+    scd1.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    scd1.SampleDesc.Count = 1;
+    scd1.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    scd1.BufferCount = 3;
+    scd1.Scaling = DXGI_SCALING_STRETCH;
+    scd1.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    scd1.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+    scd1.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+
+    ComPtr<IDXGISwapChain1> sc1;
+    hr = factory2->CreateSwapChainForHwnd(device_.Get(), hwnd, &scd1, nullptr, nullptr, sc1.GetAddressOf());
+    if (SUCCEEDED(hr)) {
+        swapFlags_ = scd1.Flags;
+        flipModel_ = true;
+    } else {
+        scd1.Flags = 0;
+        hr = factory2->CreateSwapChainForHwnd(device_.Get(), hwnd, &scd1, nullptr, nullptr, sc1.GetAddressOf());
+        if (SUCCEEDED(hr)) {
+            swapFlags_ = 0;
+            flipModel_ = true;
+        }
+    }
+
+    if (SUCCEEDED(hr) && sc1) {
+        sc1->QueryInterface(IID_PPV_ARGS(swapChain_.GetAddressOf()));
+        if (swapFlags_ & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT) {
+            ComPtr<IDXGISwapChain2> sc2;
+            if (SUCCEEDED(sc1->QueryInterface(IID_PPV_ARGS(sc2.GetAddressOf())))) {
+                sc2->SetMaximumFrameLatency(1);
+                frameWaitable_ = sc2->GetFrameLatencyWaitableObject();
+            }
+        }
+    } else {
+        // Legacy fallback for older Windows/drivers without FLIP_DISCARD
+        DXGI_SWAP_CHAIN_DESC scd{};
+        scd.BufferCount = 2;
+        scd.BufferDesc.Width = static_cast<UINT>(backW_);
+        scd.BufferDesc.Height = static_cast<UINT>(backH_);
+        scd.BufferDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        scd.OutputWindow = hwnd;
+        scd.SampleDesc.Count = 1;
+        scd.Windowed = TRUE;
+        scd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+        hr = factory2->CreateSwapChain(device_.Get(), &scd, swapChain_.GetAddressOf());
+        swapFlags_ = 0;
+        flipModel_ = false;
+    }
+
+    if (FAILED(hr) || !swapChain_) {
+        errOut = "Failed to create DXGI swapchain.";
+        return false;
+    }
+    factory2->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
 
     device_->CheckMultisampleQualityLevels(DXGI_FORMAT_R8G8B8A8_UNORM, 4, &msaaQuality_);
 
@@ -241,9 +313,13 @@ void Renderer::resize(int width, int height) {
     ctx_->OMSetRenderTargets(0, nullptr, nullptr);
     backRTV_.Reset();
     backBuffer_.Reset();
-    swapChain_->ResizeBuffers(0, static_cast<UINT>(backW_), static_cast<UINT>(backH_), DXGI_FORMAT_B8G8R8A8_UNORM, 0);
-    swapChain_->GetBuffer(0, IID_PPV_ARGS(backBuffer_.GetAddressOf()));
-    device_->CreateRenderTargetView(backBuffer_.Get(), nullptr, backRTV_.GetAddressOf());
+    ctx_->Flush();
+    if (SUCCEEDED(swapChain_->ResizeBuffers(0, static_cast<UINT>(backW_), static_cast<UINT>(backH_),
+                                            DXGI_FORMAT_B8G8R8A8_UNORM, swapFlags_))) {
+        if (SUCCEEDED(swapChain_->GetBuffer(0, IID_PPV_ARGS(backBuffer_.GetAddressOf())))) {
+            device_->CreateRenderTargetView(backBuffer_.Get(), nullptr, backRTV_.GetAddressOf());
+        }
+    }
 }
 
 void Renderer::ensureOffscreen(int w, int h, bool sharp) {
@@ -364,8 +440,11 @@ void Renderer::drawScene(const Game& g, const Camera& cam, bool firstPerson, boo
     int w = std::max(1, static_cast<int>(std::round(static_cast<float>(h) * cam.aspect)));
     ensureOffscreen(w, h, sharp);
 
-    float cycle = std::fmod(g.time + 3.0f, 11.3f);
-    float bolt = theme_.storm ? (replay == nullptr ? Game::lightning(g.time) : 0.0f)
+    float alpha = g.renderAlpha();
+    float rTime = g.renderTime();
+
+    float cycle = std::fmod(rTime + 3.0f, 11.3f);
+    float bolt = theme_.storm ? (replay == nullptr ? Game::lightning(rTime) : 0.0f)
                : (theme_.rain && replay == nullptr && (cycle < 0.09f || (cycle > 0.16f && cycle < 0.3f)) ? 1.0f : 0.0f);
     float nearP = replay == nullptr ? 1.5f : 20.0f;
     float farP = replay == nullptr ? 16000.0f : 90000.0f;
@@ -392,7 +471,7 @@ void Renderer::drawScene(const Game& g, const Camera& cam, bool firstPerson, boo
     f.range = {fogStart, fogEnd, static_cast<float>(w), static_cast<float>(h)};
     f.camRight = V4(right, cam.tanY * cam.aspect);
     f.camUp = V4(up, cam.tanY);
-    f.camFwd = V4(fwd, g.time);
+    f.camFwd = V4(fwd, rTime);
     f.zenith = V4(theme_.zenith, sharp ? 1.0f : 0.0f);
     f.cam = V4(cam.pos, replay == nullptr ? g.hitFlash : 0.0f);
     f.sky = {theme_.cover, theme_.stars, theme_.glow, (replay == nullptr ? theme_.light : std::max(theme_.light, 0.95f)) + bolt * 0.9f};
@@ -441,7 +520,7 @@ void Renderer::drawScene(const Game& g, const Camera& cam, bool firstPerson, boo
 
     constexpr float snap = 400.0f;
     V3 planePos{std::round(cam.pos.x / snap) * snap, 0.0f, std::round(cam.pos.z / snap) * snap};
-    float waterScroll = theme_.plane == Tex::Water ? std::fmod(g.time * 0.02f, 1.0f) : 0.0f;
+    float waterScroll = theme_.plane == Tex::Water ? std::fmod(rTime * 0.02f, 1.0f) : 0.0f;
     put(plane_, planePos, cam, std::nullopt, V4(theme_.water * streets, 1.0f), {0.2f, 1.0f, waterScroll, 1.0f}, replay == nullptr ? 1.0f : 5.0f);
 
     if (flatLength(Airbase::center() - cam.pos) < fogEnd + 2000.0f) {
@@ -465,6 +544,10 @@ void Renderer::drawScene(const Game& g, const Camera& cam, bool firstPerson, boo
                 auto pl = g.place(static_cast<int>(i), std::min(replay->t, lost));
                 pos = pl.pos; yaw = pl.yaw;
             }
+        } else if (s.route.has_value()) {
+            pos = s.prevPos + (s.pos - s.prevPos) * alpha;
+            float dyaw = std::fmod(s.yaw - s.prevYaw + 3.0f * kPi, 2.0f * kPi) - kPi;
+            yaw = s.prevYaw + dyaw * alpha;
         }
         float big = (replay != nullptr && s.half.z < 12.0f) ? std::max(1.0f, distance(pos, cam.pos) * 0.0016f) : 1.0f;
         std::optional<Quat> q;
@@ -510,21 +593,27 @@ void Renderer::drawScene(const Game& g, const Camera& cam, bool firstPerson, boo
         drawReplaySprites(*replay, cam, right, up);
     } else {
         for (const auto& m : g.missiles) {
-            put(missile_, m->pos, cam, Quat::fromTo({0, 0, -1}, normalize(m->vel)), {1, 1, 1, 1}, {1, 1, 0, 1}, 1.4f);
+            V3 mPos = m->prevPos + (m->pos - m->prevPos) * alpha;
+            put(missile_, mPos, cam, Quat::fromTo({0, 0, -1}, normalize(m->vel)), {1, 1, 1, 1}, {1, 1, 0, 1}, 1.4f);
         }
         for (const auto& b : g.bombs) {
-            put(bomb_, b.pos, cam, Quat::fromTo({0, 0, -1}, normalize(b.vel)), {1, 1, 1, 1}, {1, 1, 0, 1}, 1.5f);
+            V3 bPos = b.prevPos + (b.pos - b.prevPos) * alpha;
+            put(bomb_, bPos, cam, Quat::fromTo({0, 0, -1}, normalize(b.vel)), {1, 1, 1, 1}, {1, 1, 0, 1}, 1.5f);
         }
         if (g.jet.alive) {
+            V3 jPos = g.renderJetPos();
+            Quat jRot = g.renderJetRot();
+            V3 jUp = jRot.act({0, 1, 0});
+            V3 jFwd = jRot.act({0, 0, -1});
             if (!firstPerson) {
                 if (g.jet.gear > 0.02f) {
-                    put(gear_, g.jet.pos + g.jet.up() * ((1.0f - g.jet.gear) * 1.5f), cam, g.jet.rot);
+                    put(gear_, jPos + jUp * ((1.0f - g.jet.gear) * 1.5f), cam, jRot);
                 }
-                putJet(g.jet.pos, g.jet.rot, g.jet.sweep, cam);
+                putJet(jPos, jRot, g.jet.sweep, cam);
                 if (g.jet.brake > 0.03f) {
                     Quat hinge = Quat::fromAngleAxis(-0.95f * g.jet.brake, xAxis);
                     for (float s : {-1.0f, 1.0f}) {
-                        put(brakePanel_, g.jet.pos + g.jet.rot.act({s * 0.55f, 0.42f, 4.4f}), cam, g.jet.rot * hinge);
+                        put(brakePanel_, jPos + jRot.act({s * 0.55f, 0.42f, 4.4f}), cam, jRot * hinge);
                     }
                 }
                 static const V3 slots[8] = {
@@ -532,17 +621,18 @@ void Renderer::drawScene(const Game& g, const Camera& cam, bool firstPerson, boo
                     {0.42f, -0.6f, 3.2f}, {-0.42f, -0.6f, 3.2f}, {0.42f, -0.6f, 0.0f}, {-0.42f, -0.6f, 0.0f}
                 };
                 for (int k = 0; k < std::min(g.bombsLeft, 8); ++k) {
-                    put(bomb_, g.jet.pos + g.jet.rot.act(slots[k]), cam, g.jet.rot);
+                    put(bomb_, jPos + jRot.act(slots[k]), cam, jRot);
                 }
             }
-            float ground = g.terrain.surface(g.jet.pos);
-            float agl = g.jet.pos.y - ground;
+            float ground = g.terrain.surface(jPos);
+            float agl = jPos.y - ground;
             if (agl < 600.0f && !g.attract) {
                 ctx_->OMSetBlendState(blendAlpha_.Get(), nullptr, 0xffffffff);
                 ctx_->OMSetDepthStencilState(depthRead_.Get(), 0);
-                V3 n = g.terrain.normal(g.jet.pos.x, g.jet.pos.z);
-                put(shadow_, {g.jet.pos.x, ground + 1.0f + agl * 0.004f, g.jet.pos.z}, cam,
-                    Quat::fromTo(yAxis, n) * Quat::fromAngleAxis(-g.jet.heading(), yAxis),
+                V3 n = g.terrain.normal(jPos.x, jPos.z);
+                float jHdg = std::atan2(jFwd.x, -jFwd.z);
+                put(shadow_, {jPos.x, ground + 1.0f + agl * 0.004f, jPos.z}, cam,
+                    Quat::fromTo(yAxis, n) * Quat::fromAngleAxis(-jHdg, yAxis),
                     {1, 1, 1, 0.5f * (1.0f - agl / 700.0f)}, {0, 0, 0, 0}, 1.0f + agl * 0.002f);
             }
         }
@@ -584,8 +674,9 @@ void Renderer::drawRain(const Camera& cam, const Game& g) {
     const V3 z{0, 1, 0};
     const V2 uv{0, 0};
     const V4 c{0.8f, 0.87f, 0.95f, 0.4f};
+    float rTime = g.renderTime();
     for (int k = 0; k < 240; ++k) {
-        V3 o = V3{seed.f(0, box), seed.f(0, box), seed.f(0, box)} + fall * g.time - cam.pos;
+        V3 o = V3{seed.f(0, box), seed.f(0, box), seed.f(0, box)} + fall * rTime - cam.pos;
         V3 p{wrap(o.x), wrap(o.y), wrap(o.z)};
         float d = length(p);
         if (d <= 3.0f || spriteScratch_.size() + 6 > kMaxSprites * 6) continue;
@@ -704,39 +795,49 @@ void Renderer::drawSprites(const Game& g, const Camera& cam, const V3& r, const 
     std::vector<FireItem> fire;
     std::vector<TracerItem> tracers;
 
+    float alpha = g.renderAlpha();
+    float rTime = g.renderTime();
+    float backDt = (1.0f - alpha) * (1.0f / 120.0f);
+
     for (const auto& p : g.particles) {
         float f = p.life / p.maxLife;
         V4 c = p.color;
+        V3 pPos = p.pos - p.vel * std::min(std::max(0.0f, p.maxLife - p.life), backDt);
         switch (p.look) {
             case Particle::Look::Smoke: {
-                float d = distance(p.pos, cam.pos);
+                float d = distance(pPos, cam.pos);
                 c.w *= std::min(1.0f, f * 1.6f);
-                smoke.push_back({d, p.pos, std::max(p.size, d * 0.0042f), c});
+                smoke.push_back({d, pPos, std::max(p.size, d * 0.0042f), c});
                 break;
             }
             case Particle::Look::Fire:
                 c.w = std::min(1.0f, f * 1.5f);
-                fire.push_back({p.pos, p.size, c, Tex::Fire});
+                fire.push_back({pPos, p.size, c, Tex::Fire});
                 break;
             case Particle::Look::Spark:
                 c.w = f;
-                fire.push_back({p.pos, p.size, c, Tex::Plain});
+                fire.push_back({pPos, p.size, c, Tex::Plain});
                 break;
         }
     }
 
-    float flick = 0.85f + 0.3f * std::fabs(std::sin(g.time * 47.0f));
+    float flick = 0.85f + 0.3f * std::fabs(std::sin(rTime * 47.0f));
     for (const auto& m : g.missiles) {
         if (!m->burning()) continue;
-        float s = std::max(2.4f, distance(m->pos, cam.pos) * 0.007f) * flick;
-        fire.push_back({m->pos - normalize(m->vel) * 4.5f, s, {1.0f, 0.8f, 0.45f, 1.0f}, Tex::Fire});
+        V3 mPos = m->prevPos + (m->pos - m->prevPos) * alpha;
+        float s = std::max(2.4f, distance(mPos, cam.pos) * 0.007f) * flick;
+        fire.push_back({mPos - normalize(m->vel) * 4.5f, s, {1.0f, 0.8f, 0.45f, 1.0f}, Tex::Fire});
     }
     if (g.jet.alive && !fp) {
         bool ab = g.jet.afterburner();
-        V3 back = -g.jet.fwd();
-        V3 tail = g.jet.pos + back * 8.1f;
+        V3 jPos = g.renderJetPos();
+        Quat jRot = g.renderJetRot();
+        V3 back = -jRot.act({0, 0, -1});
+        V3 jRight = jRot.act({1, 0, 0});
+        V3 jUp = jRot.act({0, 1, 0});
+        V3 tail = jPos + back * 8.1f;
         for (float s : {-1.0f, 1.0f}) {
-            V3 noz = tail + g.jet.right() * (s * 1.45f) - g.jet.up() * 0.16f;
+            V3 noz = tail + jRight * (s * 1.45f) - jUp * 0.16f;
             if (ab) {
                 for (int k = 0; k < 5; ++k) {
                     fire.push_back({noz + back * (static_cast<float>(k) * 0.95f),
@@ -748,20 +849,21 @@ void Renderer::drawSprites(const Game& g, const Camera& cam, const V3& r, const 
         }
     }
     for (const auto& t : g.rounds) {
-        V3 q = t.pos - cam.pos;
+        V3 tPos = t.pos - t.vel * std::min(t.age, backDt);
+        V3 q = tPos - cam.pos;
         V3 back = q - t.vel * std::min(t.age, 0.05f);
         V3 side = cross(back - q, q);
         float l = length(side);
         if (l <= 1e-3f) continue;
         tracers.push_back({q, back, side / l * 0.0019f, t.orange ? V4{1, 0.5f, 0.1f, 1} : V4{1, 0.9f, 0.3f, 1}});
     }
-    if (theme_.storm && g.bolt.has_value() && Game::lightning(g.time) > 0.1f) {
+    if (theme_.storm && g.bolt.has_value() && Game::lightning(rTime) > 0.1f) {
         const auto& s = *g.bolt;
         RNG k(s.id * 977 + 3);
         for (int i = 0; i < 6; ++i) (void)k.next();
         V3 p = s.top;
         float ground = g.terrain.surface(p);
-        V4 c{0.8f, 0.86f, 1.0f, Game::lightning(g.time)};
+        V4 c{0.8f, 0.86f, 1.0f, Game::lightning(rTime)};
         auto seg = [&](const V3& from, const V3& to, float w) {
             V3 x = from - cam.pos, y = to - cam.pos;
             V3 side = cross(y - x, x);
@@ -830,7 +932,7 @@ void Renderer::drawSprites(const Game& g, const Camera& cam, const V3& r, const 
             V3 side = cross(pts[std::min(i + 1, pts.size() - 1)].pos - pts[i > 0 ? i - 1 : 0].pos, q);
             float l = length(side);
             if (l <= 1e-3f) continue;
-            float age = g.time - p.born;
+            float age = std::max(0.0f, rTime - p.born);
             float f = clampf(1.0f - age / Trail::kLife, 0.0f, 1.0f);
             V3 w = side / l * std::max(0.9f + age * 0.22f, length(q) * 0.0026f);
             V4 c{1.0f, 1.0f, 1.0f, std::min(1.0f, f * 1.5f) * 0.92f * p.strength};
@@ -875,7 +977,7 @@ void Renderer::drawSprites(const Game& g, const Camera& cam, const V3& r, const 
         ctx_->Unmap(spriteVB_.Get(), 0);
     }
 
-    float shade = theme_.storm ? (0.13f + 0.85f * Game::lightning(g.time)) : (theme_.night ? 0.5f : (theme_.rain ? 0.85f : 1.0f));
+    float shade = theme_.storm ? (0.13f + 0.85f * Game::lightning(rTime)) : (theme_.night ? 0.5f : (theme_.rain ? 0.85f : 1.0f));
     DrawCB d{Mat4::identity(), {shade, shade, shade, 1.0f}, {0.0f, 0.0f, 0.0f, theme_.fogEnd < 7000.0f ? 0.7f : 0.3f}};
     UINT stride = sizeof(Vertex), offset = 0;
     ID3D11Buffer* vb = spriteVB_.Get();

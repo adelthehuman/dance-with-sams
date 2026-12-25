@@ -112,13 +112,17 @@ ComPtr<ID2D1Bitmap> HudAndUI::loadPngResource(ID2D1RenderTarget* rt, HINSTANCE h
     return bmp;
 }
 
-void HudAndUI::onResize(ID3D11Texture2D* backBuffer, int backW, int backH) {
-    backW_ = std::max(1, backW);
-    backH_ = std::max(1, backH);
+void HudAndUI::releaseBackbuffer() {
     uiRT_.Reset();
     uiBrush_.Reset();
     logoBmp_.Reset();
     launchLogoBmp_.Reset();
+}
+
+void HudAndUI::onResize(ID3D11Texture2D* backBuffer, int backW, int backH) {
+    backW_ = std::max(1, backW);
+    backH_ = std::max(1, backH);
+    releaseBackbuffer();
 
     if (!backBuffer || !d2dFactory_) return;
     ComPtr<IDXGISurface> surf;
@@ -198,10 +202,23 @@ void HudAndUI::update(float dt) {
     chaffFlash_ = std::max(0.0f, chaffFlash_ - dt * 4.8f);
 }
 
-ComPtr<IDWriteTextFormat> HudAndUI::makeFormat(const wchar_t* family, float size, DWRITE_FONT_WEIGHT weight, DWRITE_FONT_STYLE style) {
+IDWriteTextFormat* HudAndUI::makeFormat(const wchar_t* family, float size, DWRITE_FONT_WEIGHT weight, DWRITE_FONT_STYLE style) {
+    uint64_t famBit = (family && family[0] == L'S') ? 1ULL : 0ULL;
+    uint64_t wtBits = static_cast<uint64_t>(weight) & 0xFFFFULL;
+    uint64_t stBits = static_cast<uint64_t>(style) & 0xFULL;
+    uint64_t szBits = static_cast<uint64_t>(std::max(1L, std::lround(size * 10.0f))) & 0xFFFFFULL;
+    uint64_t key = (famBit << 40) | (stBits << 36) | (wtBits << 20) | szBits;
+    auto it = formatCache_.find(key);
+    if (it != formatCache_.end()) return it->second.Get();
+
     ComPtr<IDWriteTextFormat> fmt;
-    dwriteFactory_->CreateTextFormat(family, nullptr, weight, style, DWRITE_FONT_STRETCH_NORMAL, size, L"en-US", fmt.GetAddressOf());
-    return fmt;
+    if (SUCCEEDED(dwriteFactory_->CreateTextFormat(family, nullptr, weight, style, DWRITE_FONT_STRETCH_NORMAL, size, L"en-US", fmt.GetAddressOf())) && fmt) {
+        fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        IDWriteTextFormat* raw = fmt.Get();
+        formatCache_.emplace(key, std::move(fmt));
+        return raw;
+    }
+    return nullptr;
 }
 
 void HudAndUI::drawText(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, const std::string& s,
@@ -219,14 +236,13 @@ void HudAndUI::drawText(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, cons
         ws = std::move(spaced);
     }
 
-    auto fmt = makeFormat(blackFont ? L"Segoe UI" : L"Consolas", size,
-                          blackFont ? DWRITE_FONT_WEIGHT_BLACK : DWRITE_FONT_WEIGHT_BOLD,
-                          italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL);
+    IDWriteTextFormat* fmt = makeFormat(blackFont ? L"Segoe UI" : L"Consolas", size,
+                                        blackFont ? DWRITE_FONT_WEIGHT_BLACK : DWRITE_FONT_WEIGHT_BOLD,
+                                        italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL);
     if (!fmt) return;
-    fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
 
     ComPtr<IDWriteTextLayout> layout;
-    if (FAILED(dwriteFactory_->CreateTextLayout(ws.c_str(), static_cast<UINT32>(ws.size()), fmt.Get(), 2000.0f, 200.0f, layout.GetAddressOf()))) return;
+    if (FAILED(dwriteFactory_->CreateTextLayout(ws.c_str(), static_cast<UINT32>(ws.size()), fmt, 2000.0f, 200.0f, layout.GetAddressOf()))) return;
     DWRITE_TEXT_METRICS m{};
     layout->GetMetrics(&m);
 
@@ -399,7 +415,12 @@ void HudAndUI::drawSymbology(const GameModel& model, const Camera& cam, float w,
 
     if (fp) drawLadder(j, cam, w, h);
 
-    if (auto n = cam.ndc(j.fwd())) {
+    V3 jPos = game.renderJetPos();
+    Quat jRot = game.renderJetRot();
+    V3 jFwd = jRot.act({0, 0, -1});
+    float alpha = game.renderAlpha();
+
+    if (auto n = cam.ndc(jFwd)) {
         auto p = screen(*n);
         drawPolyline(hudRT_.Get(), hudBrush_.Get(), {
             {p.x - 9, p.y}, {p.x - 3, p.y + 4}, {p.x, p.y}, {p.x + 3, p.y + 4}, {p.x + 9, p.y}
@@ -474,7 +495,8 @@ void HudAndUI::drawSymbology(const GameModel& model, const Camera& cam, float w,
     std::vector<D2D1_POINT_2F> labels;
     for (const auto& s : game.structures) {
         if (!s.primary || !s.alive()) continue;
-        V3 tw = s.pos + V3{0, s.half.y, 0};
+        V3 sPos = s.route.has_value() ? (s.prevPos + (s.pos - s.prevPos) * alpha) : s.pos;
+        V3 tw = sPos + V3{0, s.half.y, 0};
         if (auto p = project(tw); p && inRect(*p, 30, 45)) {
             float r = clampf(26000.0f / std::max(distance(tw, cam.pos), 1.0f), 9.0f, 40.0f);
             hudBrush_->SetColor(kAmber);
@@ -483,7 +505,7 @@ void HudAndUI::drawSymbology(const GameModel& model, const Camera& cam, float w,
             for (const auto& lp : labels) if (std::hypot(lp.x - p->x, lp.y - p->y) <= 26.0f) { farFromLabels = false; break; }
             if (farFromLabels) {
                 labels.push_back(*p);
-                std::snprintf(buf, sizeof(buf), "%.1f%s", flatLength(s.pos - j.pos) / 1852.0f, s.route ? " MOVING" : "");
+                std::snprintf(buf, sizeof(buf), "%.1f%s", flatLength(sPos - jPos) / 1852.0f, s.route ? " MOVING" : "");
                 drawText(hudRT_.Get(), hudBrush_.Get(), buf, p->x, p->y + r + 9.0f, kAmber, 11.0f, 0.5f);
             }
             shown = true;
@@ -650,11 +672,14 @@ void HudAndUI::drawThreats(const GameModel& model, const Camera& cam, float w, f
     };
 
     char buf[32];
+    float alpha = game.renderAlpha();
+    V3 jPos = game.renderJetPos();
     for (Missile* m : game.inbound()) {
-        float dist = distance(m->pos, game.jet.pos);
+        V3 mPos = m->prevPos + (m->pos - m->prevPos) * alpha;
+        float dist = distance(mPos, jPos);
         bool on = (static_cast<int>(game.time * (Game::timeToImpact(*m, game.jet) < 3.5f ? 16.0f : 7.0f)) % 2) == 0;
         std::snprintf(buf, sizeof(buf), "%.1f", dist / 1852.0f);
-        if (auto p = project(m->pos); p && inRect(*p, 10, 30)) {
+        if (auto p = project(mPos); p && inRect(*p, 10, 30)) {
             if (on) {
                 drawPolyline(hudRT_.Get(), hudBrush_.Get(), {
                     {p->x, p->y - 10}, {p->x + 10, p->y}, {p->x, p->y + 10}, {p->x - 10, p->y}, {p->x, p->y - 10}
@@ -662,7 +687,7 @@ void HudAndUI::drawThreats(const GameModel& model, const Camera& cam, float w, f
             }
             drawText(hudRT_.Get(), hudBrush_.Get(), buf, p->x, p->y + 17.0f, kRed, 10.0f, 0.5f);
         } else {
-            drawEdgeArrow(cam, m->pos, kRed, buf, w, h);
+            drawEdgeArrow(cam, mPos, kRed, buf, w, h);
         }
     }
     for (const auto& s : game.guns) {
@@ -1055,8 +1080,9 @@ void HudAndUI::drawToggle(const std::string& title, const std::string& desc, flo
 }
 
 void HudAndUI::renderPanels(GameModel& model, bool isFullscreen, std::function<void()> toggleFullscreen) {
-    if (!uiRT_) return;
     hits_.clear();
+    if (!uiRT_) return;
+    if (model.screen == Screen::Playing && !model.settingsOpen && !model.trophiesOpen) return;
 
     float virtW = static_cast<float>(backW_) / uiScale_;
     float virtH = static_cast<float>(backH_) / uiScale_;

@@ -4,9 +4,12 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <dwmapi.h>
+#include <mmsystem.h>
 #include <wincodec.h>
 #include <chrono>
 #include <cmath>
+#include <fstream>
+#include <iomanip>
 #include <random>
 #include <string>
 #include <vector>
@@ -67,30 +70,33 @@ struct AppState {
         Camera c;
         c.aspect = aspect;
         const Aircraft& j = g.jet;
+        V3 jPos = g.renderJetPos();
+        Quat jRot = g.renderJetRot();
+        float rTime = g.renderTime();
         if (g.attract) {
-            float a = g.time * 0.12f;
+            float a = rTime * 0.12f;
             V3 off{std::cos(a) * 30.0f, 7.0f + 4.0f * std::sin(a * 0.7f), std::sin(a) * 30.0f};
-            c.pos = j.pos + off;
+            c.pos = jPos + off;
             c.rot = Quat::fromAngleAxis(0.36f, {0, 1, 0}) * Camera::look(-off);
             c.tanY = 0.42f;
             return c;
         }
         if (fp) {
-            c.rot = j.rot;
-            c.pos = j.pos + j.fwd() * 3.2f + j.up() * 1.3f;
+            c.rot = jRot;
+            c.pos = jPos + jRot.act({0, 0, -1}) * 3.2f + jRot.act({0, 1, 0}) * 1.3f;
             c.tanY = std::tan(0.5f * 52.0f * kPi / 180.0f);
-            camRot = j.rot;
+            camRot = jRot;
         } else if (j.alive) {
-            camRot = slerp(camRot, j.rot, 1.0f - std::exp(-dt * 5.5f)).normalized();
+            camRot = slerp(camRot, jRot, 1.0f - std::exp(-dt * 5.5f)).normalized();
             c.rot = camRot;
             c.tanY = std::tan(0.5f * (56.0f + 8.0f * std::max(0.0f, j.engine - 0.8f) * 5.0f) * kPi / 180.0f);
-            c.pos = j.pos - camRot.act({0, 0, -1}) * 24.0f + camRot.act({0, 1, 0}) * 8.6f;
+            c.pos = jPos - camRot.act({0, 0, -1}) * 24.0f + camRot.act({0, 1, 0}) * 8.6f;
         } else {
             if (!deathCam.has_value()) {
-                deathCam = j.pos - normalize(j.vel) * 90.0f + V3{0, 45.0f, 0};
+                deathCam = jPos - normalize(j.vel) * 90.0f + V3{0, 45.0f, 0};
             }
             c.pos = *deathCam;
-            c.rot = Camera::look(j.pos - c.pos);
+            c.rot = Camera::look(jPos - c.pos);
             c.tanY = 0.5f;
         }
         c.pos.y = std::max(c.pos.y, g.terrain.surface(c.pos) + 2.5f);
@@ -168,8 +174,11 @@ struct AppState {
         a.tone.store(static_cast<int>(tone), std::memory_order_relaxed);
     }
 
-    void renderFrame(float dt, float nowSec, bool stepInput = true) {
+    void renderFrame(float dt, float nowSec, bool stepInput = true, bool vsync = true,
+                     const std::wstring* capturePath = nullptr, Camera* outCam = nullptr) {
         if (pendingW > 0 && pendingH > 0) {
+            // Release D2D's reference to the swapchain backbuffer BEFORE ResizeBuffers (required for FLIP_DISCARD).
+            hud.releaseBackbuffer();
             renderer.resize(pendingW, pendingH);
             hud.onResize(renderer.backBuffer(), renderer.backWidth(), renderer.backHeight());
             pendingW = pendingH = 0;
@@ -183,10 +192,10 @@ struct AppState {
             auto press = model.readExternal(dt, focused);
             hud.onExternalPress(press);
         }
-        if (model.game.get() != curGame) return;
+        bool gameChanged = (model.game.get() != curGame);
 
         Game& game = *model.game;
-        if (model.screen == Screen::Playing || model.screen == Screen::Menu) {
+        if (!gameChanged && (model.screen == Screen::Playing || model.screen == Screen::Menu)) {
             if (model.screen == Screen::Playing) game.input = model.flightInput();
             game.update(dt);
             handleEvents(game);
@@ -198,22 +207,26 @@ struct AppState {
         if (model.screen == Screen::Replay && model.replay) {
             model.replay->advance(dt);
             Camera cam = model.replay->camera(aspect);
+            if (outCam) *outCam = cam;
             ReplayView rv{&model.replay->log(), model.replay->time, 1.2f + model.replay->speed * 0.35f};
             renderer.drawScene(game, cam, false, model.dither, model.wobble, model.sharp, &rv);
             auto* srv = hud.renderHud(model, cam, nowSec);
             renderer.compositeHud(srv, model.sharp);
             hud.renderPanels(model, fullscreen, [this]() { toggleFullscreen(); });
-            renderer.present(true);
+            if (capturePath) saveBackbufferPng(*capturePath);
+            renderer.present(vsync);
             return;
         }
 
         bool fp = model.firstPerson && game.jet.alive && !game.attract;
         Camera cam = buildCamera(game, dt, fp, aspect);
+        if (outCam) *outCam = cam;
         renderer.drawScene(game, cam, fp, model.dither, model.wobble, model.sharp, nullptr);
         auto* srv = hud.renderHud(model, cam, nowSec);
         renderer.compositeHud(srv, model.sharp);
         hud.renderPanels(model, fullscreen, [this]() { toggleFullscreen(); });
-        renderer.present(true);
+        if (capturePath) saveBackbufferPng(*capturePath);
+        renderer.present(vsync);
     }
 
     bool saveBackbufferPng(const std::wstring& path) {
@@ -336,19 +349,23 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR cmdLine, int showCmd) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
-    std::wstring verifyDir;
-    if (cmdLine && wcsstr(cmdLine, L"--verify")) {
-        const wchar_t* p = wcsstr(cmdLine, L"--verify");
-        p += 8;
+    auto parseArg = [&](const wchar_t* flag) -> std::wstring {
+        if (!cmdLine) return {};
+        const wchar_t* p = wcsstr(cmdLine, flag);
+        if (!p) return {};
+        p += wcslen(flag);
         while (*p == L' ') ++p;
         if (*p == L'"') {
             ++p;
             const wchar_t* end = wcschr(p, L'"');
-            verifyDir = end ? std::wstring(p, end) : std::wstring(p);
-        } else {
-            verifyDir = p;
+            return end ? std::wstring(p, end) : std::wstring(p);
         }
-    }
+        const wchar_t* end = p;
+        while (*end && *end != L' ') ++end;
+        return std::wstring(p, end);
+    };
+    std::wstring verifyDir = parseArg(L"--verify");
+    std::wstring benchPath = parseArg(L"--bench");
 
     WNDCLASSEXW wc{sizeof(WNDCLASSEXW)};
     wc.style = CS_HREDRAW | CS_VREDRAW;
@@ -406,45 +423,138 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR cmdLine, int showCmd) {
 
         // 1. Menu
         app->model.sharp = false;
-        for (int i = 0; i < 4; ++i) app->renderFrame(1.0f / 60.0f, static_cast<float>(i) / 60.0f, false);
-        app->saveBackbufferPng(verifyDir + L"\\01_menu.png");
+        std::wstring p1 = verifyDir + L"\\01_menu.png";
+        for (int i = 0; i < 4; ++i) app->renderFrame(1.0f / 60.0f, static_cast<float>(i) / 60.0f, false, false, i == 3 ? &p1 : nullptr);
 
         // 2. Mission Title
         app->model.start();
         app->model.titleTime = 1.2f;
-        app->renderFrame(1.0f / 60.0f, 1.2f, false);
-        app->saveBackbufferPng(verifyDir + L"\\02_title.png");
+        std::wstring p2 = verifyDir + L"\\02_title.png";
+        app->renderFrame(1.0f / 60.0f, 1.2f, false, false, &p2);
 
         // 3. Retro flight
         app->model.skipTitle();
         app->model.sharp = false;
         app->model.dither = true;
         app->model.wobble = true;
-        for (int i = 0; i < 60; ++i) app->renderFrame(1.0f / 60.0f, 2.0f + static_cast<float>(i) / 60.0f, false);
-        app->saveBackbufferPng(verifyDir + L"\\03_retro_flight.png");
+        std::wstring p3 = verifyDir + L"\\03_retro_flight.png";
+        for (int i = 0; i < 60; ++i) app->renderFrame(1.0f / 60.0f, 2.0f + static_cast<float>(i) / 60.0f, false, false, i == 59 ? &p3 : nullptr);
 
         // 4. Sharp flight
         app->model.sharp = true;
-        for (int i = 0; i < 10; ++i) app->renderFrame(1.0f / 60.0f, 3.0f + static_cast<float>(i) / 60.0f, false);
-        app->saveBackbufferPng(verifyDir + L"\\04_sharp_flight.png");
+        std::wstring p4 = verifyDir + L"\\04_sharp_flight.png";
+        for (int i = 0; i < 10; ++i) app->renderFrame(1.0f / 60.0f, 3.0f + static_cast<float>(i) / 60.0f, false, false, i == 9 ? &p4 : nullptr);
 
         // 5. Settings modal
         app->model.pause();
         app->model.settingsOpen = true;
-        app->renderFrame(1.0f / 60.0f, 3.2f, false);
-        app->saveBackbufferPng(verifyDir + L"\\05_settings.png");
+        std::wstring p5 = verifyDir + L"\\05_settings.png";
+        app->renderFrame(1.0f / 60.0f, 3.2f, false, false, &p5);
 
         // 6. Trophies modal
         app->model.settingsOpen = false;
         app->model.trophiesOpen = true;
-        app->renderFrame(1.0f / 60.0f, 3.3f, false);
-        app->saveBackbufferPng(verifyDir + L"\\06_trophies.png");
+        std::wstring p6 = verifyDir + L"\\06_trophies.png";
+        app->renderFrame(1.0f / 60.0f, 3.3f, false, false, &p6);
 
         DestroyWindow(app->hwnd);
         CoUninitialize();
         return 0;
     }
 
+    if (!benchPath.empty()) {
+        timeBeginPeriod(1);
+        ShowWindow(app->hwnd, SW_SHOWNOACTIVATE);
+        UpdateWindow(app->hwnd);
+        app->model.start();
+        app->model.skipTitle();
+
+        std::string outPath(benchPath.begin(), benchPath.end());
+        std::ofstream out(outPath);
+        out << "flip_model=" << (app->renderer.isFlipModel() ? 1 : 0) << "\n";
+
+        auto runPass = [&](const char* label, bool sharpMode) {
+            app->model.sharp = sharpMode;
+            constexpr int kWarmup = 20;
+            constexpr int kFrames = 225; // ~3 s at 75 Hz
+            std::vector<double> dts;
+            std::vector<double> workMs;
+            std::vector<double> camStepRatios;
+            dts.reserve(kFrames);
+            workMs.reserve(kFrames);
+            camStepRatios.reserve(kFrames);
+
+            auto startT = std::chrono::steady_clock::now();
+            auto lastT = startT;
+            V3 prevCam{};
+            bool havePrev = false;
+
+            for (int i = 0; i < kWarmup + kFrames; ++i) {
+                MSG m{};
+                while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+                    TranslateMessage(&m);
+                    DispatchMessageW(&m);
+                }
+                app->renderer.waitForNextFrame();
+                auto t0 = std::chrono::steady_clock::now();
+                double dtMs = std::chrono::duration<double, std::milli>(t0 - lastT).count();
+                float dt = std::min(0.1f, static_cast<float>(dtMs / 1000.0));
+                float nowSec = std::chrono::duration<float>(t0 - startT).count();
+                lastT = t0;
+
+                Camera cam{};
+                app->renderFrame(dt, nowSec, true, true, nullptr, &cam);
+                auto t1 = std::chrono::steady_clock::now();
+                double wMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+
+                if (i >= kWarmup) {
+                    dts.push_back(dtMs);
+                    workMs.push_back(wMs);
+                    if (havePrev && dt > 1e-4f) {
+                        double speed = distance(cam.pos, prevCam) / dt;
+                        camStepRatios.push_back(speed);
+                    }
+                }
+                prevCam = cam.pos;
+                havePrev = true;
+            }
+            auto sorted = dts;
+            std::sort(sorted.begin(), sorted.end());
+            double sum = 0.0, wSum = 0.0;
+            for (double v : dts) sum += v;
+            for (double v : workMs) wSum += v;
+            double avg = sum / dts.size();
+            double p50 = sorted[sorted.size() * 50 / 100];
+            double p95 = sorted[sorted.size() * 95 / 100];
+            double p99 = sorted[sorted.size() * 99 / 100];
+            double mx = sorted.back();
+            double stepJitter = 0.0;
+            if (camStepRatios.size() > 2) {
+                double maxDiff = 0.0;
+                for (size_t i = 1; i < camStepRatios.size(); ++i) {
+                    maxDiff = std::max(maxDiff, std::fabs(camStepRatios[i] - camStepRatios[i - 1]));
+                }
+                stepJitter = maxDiff;
+            }
+            out << std::fixed << std::setprecision(2)
+                << label << ": fps=" << (1000.0 / avg)
+                << " avg_ms=" << avg << " p50_ms=" << p50
+                << " p95_ms=" << p95 << " p99_ms=" << p99 << " max_ms=" << mx
+                << " work_avg_ms=" << (wSum / workMs.size())
+                << " cam_speed_max_delta_mps=" << stepJitter << "\n";
+        };
+
+        runPass("retro", false);
+        runPass("sharp", true);
+        out.close();
+
+        timeEndPeriod(1);
+        DestroyWindow(app->hwnd);
+        CoUninitialize();
+        return 0;
+    }
+
+    timeBeginPeriod(1);
     app->model.audio.start();
     ShowWindow(app->hwnd, showCmd);
     UpdateWindow(app->hwnd);
@@ -461,15 +571,24 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR cmdLine, int showCmd) {
         }
         if (!app->running) break;
 
+        if (IsIconic(app->hwnd)) {
+            Sleep(16);
+            lastTime = std::chrono::steady_clock::now();
+            continue;
+        }
+
+        app->renderer.waitForNextFrame();
+
         auto now = std::chrono::steady_clock::now();
         float dt = std::min(0.1f, std::chrono::duration<float>(now - lastTime).count());
         float nowSec = std::chrono::duration<float>(now - startTime).count();
         lastTime = now;
 
-        app->renderFrame(dt, nowSec, true);
+        app->renderFrame(dt, nowSec, true, true);
     }
 
     app->model.audio.stop();
+    timeEndPeriod(1);
     CoUninitialize();
     return 0;
 }

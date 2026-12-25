@@ -4,7 +4,7 @@
 #define NOMINMAX
 #endif
 #include <d3d11.h>
-#include <dxgi.h>
+#include <dxgi1_3.h>
 #include "com_ptr.hpp"
 #include <vector>
 #include <optional>
@@ -60,9 +60,12 @@ public:
     static constexpr int kSharpLines = 1440;
     static constexpr int kMaxSprites = 12000;
 
+    ~Renderer();
+
     bool init(HWND hwnd, int width, int height, std::string& errOut);
     void resize(int width, int height);
     void load(const Game& g);
+    void waitForNextFrame();
 
     void beginBackbuffer();
     void drawScene(const Game& g, const Camera& cam, bool firstPerson, bool dither, bool wobble,
@@ -76,6 +79,7 @@ public:
     ID3D11Texture2D* backBuffer() const { return backBuffer_.Get(); }
     int backWidth() const { return backW_; }
     int backHeight() const { return backH_; }
+    bool isFlipModel() const { return flipModel_; }
 
 private:
     struct alignas(16) FrameCB {
@@ -102,6 +106,9 @@ private:
     ComPtr<IDXGISwapChain> swapChain_;
     ComPtr<ID3D11Texture2D> backBuffer_;
     ComPtr<ID3D11RenderTargetView> backRTV_;
+    UINT swapFlags_ = 0;
+    HANDLE frameWaitable_ = nullptr;
+    bool flipModel_ = false;
     int backW_ = 1280, backH_ = 720;
 
     ComPtr<ID3D11VertexShader> worldVS_, screenVS_;

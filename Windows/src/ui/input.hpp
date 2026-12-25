@@ -77,9 +77,12 @@ private:
     Buttons oldPad_{}, oldKeys_{};
     bool oldGo_ = false;
     std::unordered_set<int> tapped_;
+    int activeXInputSlot_ = -1;
+    bool joyConnected_ = false;
+    float probeCooldown_ = 0.0f;
 
     static V2 deadZone(const V2& v);
-    bool pollGamepad(Buttons& pad, V2& stick, float& rudder, float& power, ControlStyle& outKind);
+    bool pollGamepad(float dt, Buttons& pad, V2& stick, float& rudder, float& power, ControlStyle& outKind);
 };
 
 } // namespace dws

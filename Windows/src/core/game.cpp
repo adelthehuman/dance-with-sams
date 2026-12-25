@@ -196,7 +196,8 @@ Game::Game(int sortie_, int layout, Difficulty difficulty_)
 
     V3 t = targetCenter;
     auto addStruct = [&](Structure::Kind k, float x, float z, const V3& half, bool primary) {
-        structures.push_back({k, t + V3{x, 0.0f, z}, half, 100.0f, primary, std::nullopt, 0.0f});
+        V3 p = t + V3{x, 0.0f, z};
+        structures.push_back({k, p, p, half, 100.0f, primary, std::nullopt, 0.0f, 0.0f});
     };
     if (stage.map == MapKind::Ocean) {
         addStruct(Structure::Kind::Ship, 0.0f, 0.0f, {15.0f, 15.0f, 88.0f}, true);
@@ -225,12 +226,12 @@ Game::Game(int sortie_, int layout, Difficulty difficulty_)
                 : (kind == Structure::Kind::Hangar) ? V3{26.0f, 13.0f, 36.0f}
                 : V3{34.0f, 15.0f, 24.0f};
         if (static_cast<int>(k) >= stage.moving) {
-            structures.push_back({kind, at, half, 100.0f, true, std::nullopt, 0.0f});
+            structures.push_back({kind, at, at, half, 100.0f, true, std::nullopt, 0.0f, 0.0f});
             continue;
         }
         if (sea) {
             Route route{at, course, rng.f(0.0f, 6.28f), rng.f(12.0f, 17.0f), rng.f(0.0f, 6.28f)};
-            structures.push_back({Structure::Kind::Ship, at, half, 100.0f, true, route, 0.0f});
+            structures.push_back({Structure::Kind::Ship, at, at, half, 100.0f, true, route, 0.0f, 0.0f});
         } else {
             Route road{at, town ? 150.0f : 300.0f, rng.f(0.0f, 6.28f), rng.f(13.0f, 19.0f), rng.f(0.0f, 6.28f)};
             bool tank = (k % 2 == 0);
@@ -240,12 +241,12 @@ Game::Game(int sortie_, int layout, Difficulty difficulty_)
                 bool lead = (s == 0.0f && tank);
                 structures.push_back({
                     lead ? Structure::Kind::Tank : Structure::Kind::Truck,
-                    at,
+                    at, at,
                     lead ? V3{5.0f, 3.2f, 9.0f} : V3{4.0f, 3.6f, 9.0f},
                     100.0f,
                     s == 0.0f,
                     way,
-                    0.0f
+                    0.0f, 0.0f
                 });
             }
         }
@@ -253,9 +254,12 @@ Game::Game(int sortie_, int layout, Difficulty difficulty_)
 
     moveTargets();
 
-    structures.push_back({Structure::Kind::Hangar, Airbase::center() + V3{210.0f, 0.0f, -160.0f}, {26.0f, 13.0f, 36.0f}, 100.0f, false, std::nullopt, 0.0f});
-    structures.push_back({Structure::Kind::Hangar, Airbase::center() + V3{210.0f, 0.0f, -40.0f},  {26.0f, 13.0f, 36.0f}, 100.0f, false, std::nullopt, 0.0f});
-    structures.push_back({Structure::Kind::Tower,  Airbase::center() + V3{190.0f, 0.0f, 90.0f},   {7.0f, 27.0f, 7.0f},   100.0f, false, std::nullopt, 0.0f});
+    V3 h1 = Airbase::center() + V3{210.0f, 0.0f, -160.0f};
+    V3 h2 = Airbase::center() + V3{210.0f, 0.0f, -40.0f};
+    V3 tw = Airbase::center() + V3{190.0f, 0.0f, 90.0f};
+    structures.push_back({Structure::Kind::Hangar, h1, h1, {26.0f, 13.0f, 36.0f}, 100.0f, false, std::nullopt, 0.0f, 0.0f});
+    structures.push_back({Structure::Kind::Hangar, h2, h2, {26.0f, 13.0f, 36.0f}, 100.0f, false, std::nullopt, 0.0f, 0.0f});
+    structures.push_back({Structure::Kind::Tower,  tw, tw, {7.0f, 27.0f, 7.0f},   100.0f, false, std::nullopt, 0.0f, 0.0f});
 
     std::vector<int> ships;
     for (size_t i = 0; i < structures.size(); ++i) {
@@ -294,6 +298,8 @@ Game::Game(int sortie_, int layout, Difficulty difficulty_)
     }
 
     jet.pos = {0.0f, std::max({900.0f, terrain.surface(0.0f, 13500.0f) + 350.0f, terrain.surface(0.0f, 14500.0f) + 350.0f}), 14500.0f};
+    prevJetPos = jet.pos;
+    prevJetRot = jet.rot;
     int tl = targetsLeft();
     if (tl == 1) {
         say("DESTROY THE BUNKER", 5.0f);
@@ -303,6 +309,7 @@ Game::Game(int sortie_, int layout, Difficulty difficulty_)
         say(msg, 5.0f);
     }
     moveTargets();
+    for (auto& s : structures) { s.prevPos = s.pos; s.prevYaw = s.yaw; }
 }
 
 std::optional<StrikeInfo> Game::strike(float t) {
@@ -395,12 +402,19 @@ void Game::updateAttract(float dt) {
     jet.pos = {p.x, stage.map == MapKind::City ? targetCenter.y + 640.0f : std::max(targetCenter.y + 420.0f, terrain.surface(p) + 260.0f), p.z};
     Quat yaw = Quat::fromAngleAxis(a + kPi * 0.5f + kPi, {0.0f, 1.0f, 0.0f});
     jet.rot = yaw * Quat::fromAngleAxis(0.6f, {0.0f, 0.0f, 1.0f});
+    prevJetPos = jet.pos;
+    prevJetRot = jet.rot;
     jet.vel = jet.fwd() * 200.0f;
     jet.engine = 0.95f;
     stepParticles(dt);
 }
 
 void Game::step(float dt) {
+    prevJetPos = jet.pos;
+    prevJetRot = jet.rot;
+    for (auto& s : structures) { s.prevPos = s.pos; s.prevYaw = s.yaw; }
+    for (auto& m : missiles) m->prevPos = m->pos;
+    for (auto& b : bombs) b.prevPos = b.pos;
     time += dt;
     log.record(time, jet);
     moveTargets();
@@ -811,8 +825,9 @@ void Game::dropBomb() {
     bombsLeft -= 1;
     std::optional<LockResult> k;
     if (auto fall = solveDrop()) k = lock(fall->point, fall->time);
+    V3 dropPos = jet.pos - jet.up() * 2.0f;
     bombs.push_back({
-        jet.pos - jet.up() * 2.0f,
+        dropPos, dropPos,
         jet.vel - jet.up() * 3.0f,
         0.0f,
         k ? std::optional<V3>(k->point) : std::nullopt,
@@ -895,7 +910,8 @@ std::optional<V3> Game::lockTarget(const V3& impact, float fall) const {
 
 bool Game::blocked(const LockResult& k) const {
     if (stage.map != MapKind::City) return false;
-    Bomb b{jet.pos - jet.up() * 2.0f, jet.vel - jet.up() * 3.0f, 0.0f, k.point, k.structure, nullptr};
+    V3 bStart = jet.pos - jet.up() * 2.0f;
+    Bomb b{bStart, bStart, jet.vel - jet.up() * 3.0f, 0.0f, k.point, k.structure, nullptr};
     float t = 0.0f;
     while (t < 40.0f) {
         guide(b, 0.05f, time + t);
