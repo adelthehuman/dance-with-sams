@@ -2,6 +2,12 @@
 Mac/
 build/
 Windows/build/
+Android/.gradle/
+Android/build/
+Android/app/build/
+Android/app/.cxx/
+Android/local.properties
+*.apk
 DerivedData/
 xcuserdata/
 *.xcuserstate
