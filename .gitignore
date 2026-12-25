@@ -1,6 +1,7 @@
 .DS_Store
 Mac/
 build/
+Windows/build/
 DerivedData/
 xcuserdata/
 *.xcuserstate

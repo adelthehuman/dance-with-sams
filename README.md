@@ -1,6 +1,6 @@
 # Dance with SAMs
 
-A PS1-style 3D jet game for iPhone and Mac. Fly a swing-wing fighter through rings of lead-tracking SAM sites, drop guided bombs on the targets and get out alive.
+A PS1-style 3D jet game for iPhone, Mac and Windows. Fly a swing-wing fighter through rings of lead-tracking SAM sites, drop guided bombs on the targets and get out alive.
 
 ![Title screen](Docs/menu.jpg)
 ![Mission title](Docs/mission.jpg)
@@ -14,11 +14,13 @@ A PS1-style 3D jet game for iPhone and Mac. Fly a swing-wing fighter through rin
 - A random heading out on every try, guarded by SAM sites that wake up once the targets are down
 - SAM sites move on every try; later stages add moving targets, AA guns and flak
 - Landing to rearm, repair and refuel, plus mission replays, medals and trophies
-- PS1 look with dithering and vertex wobble, or full-resolution graphics on the Mac
+- PS1 look with dithering and vertex wobble, or full-resolution graphics on Mac and Windows
 
 ## Download
 
-Both are on the [Releases](../../releases/latest) page.
+All builds are on the [Releases](../../releases/latest) page.
+
+**Windows** (Windows 10 or 11, x64): unzip `DanceWithSams-Windows-x64.zip` and run `DanceWithSams.exe`. No extra runtime is required. Press `F11` or `Alt+Enter` to toggle fullscreen.
 
 **Mac** (macOS 13 or later): unzip and open. The app is not notarized by Apple, so macOS blocks it the first time; allow it under System Settings > Privacy & Security > Open Anyway.
 
@@ -44,3 +46,5 @@ The bottom of the power range is the speed brake. Landing gear is automatic.
 Open `DanceWithSams.xcodeproj` in Xcode. For iPhone, choose your own team under Signing & Capabilities and use your own bundle identifier; for the Mac, pick the "My Mac (Mac Catalyst)" destination. The project file is generated from `project.yml` with [XcodeGen](https://github.com/yonaskolb/XcodeGen).
 
 `Tests/run.sh` runs the simulation checks, including test pilots that fly every stage on Medium. `LEVEL=0` to `LEVEL=3` picks Easy, Medium, Hard or Top Gun.
+
+**Windows**: native C++20 / Direct3D 11 / Direct2D port in `Windows/`. Build with MinGW-w64 via `Windows/build.ps1` (add `-RunTests` to run the C++ simulation suite and `-Package` to create the release zip), or open `Windows/CMakeLists.txt` with CMake / Visual Studio.
