@@ -1,6 +1,6 @@
 import simd
 
-enum MapKind: String { case island, desert, river, snow, ocean, city }
+enum MapKind: String { case island, desert, river, snow, ocean, city, mountains }
 enum Sky: String { case day, dusk, night, rain, fog, storm }
 
 /// Where a map may place SAM sites: a ring around the target, plus limits on the ground itself.
@@ -16,6 +16,7 @@ struct SAMZone {
         case .river: return SAMZone(inner: 1400, outer: 5800, ground: 40...420, riverBank: 950...3200)
         case .snow: return SAMZone(inner: 1500, outer: 5400, ground: 0...420)
         case .ocean: return SAMZone(inner: 1500, outer: 5600, ground: -50...150)     // built on small islets
+        case .mountains: return SAMZone(inner: 1100, outer: 8200, ground: 40...1300)
         case .city: return SAMZone(inner: 3500, outer: 5600, ground: 0...200)      // on the outskirts, where the radar can see
         }
     }
@@ -53,6 +54,8 @@ struct Stage {
         Stage(id: 13, name: "THUNDERHEAD", map: .snow, sky: .storm, sams: 7, cooldown: 31, targets: 5, moving: 3),
         Stage(id: 11, name: "LAST DANCE", map: .city, sky: .night, sams: 6, cooldown: 30, targets: 5, moving: 3),
     ]
+    /// The arena of the survival mode; not part of the campaign.
+    static let survival = Stage(id: 14, name: "SURVIVAL", map: .mountains, sky: .dusk, sams: Survival.sites, cooldown: 17, targets: 0)
     static func number(_ n: Int) -> Stage { all[min(max(n, 1), all.count) - 1] }
 }
 

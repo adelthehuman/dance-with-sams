@@ -71,7 +71,7 @@ final class Terrain {
         for j in 0..<n { for i in 0..<n {
             let x = Float(i) * Terrain.cell - Terrain.half, z = Float(j) * Terrain.cell - Terrain.half
             let dz = abs(z - Airbase.z)
-            guard dz < 6500 else { continue }
+            guard dz < 6500, map != .mountains else { continue }
             let ceiling = Airbase.level + max(0, dz - Airbase.halfLength) * 0.05 + max(0, abs(x) - 500) * 0.45
             h[j * n + i] = min(h[j * n + i], ceiling)
         } }
@@ -160,6 +160,8 @@ final class Terrain {
         case .ocean:
             let n = noise(x / 1700 + off, z / 1700 + 3)
             return -45 + 420 * sstep(0.74, 1, n) * sstep(1500, 3500, d) * (0.6 + ridge)
+        case .mountains:         // sharp ridges with deep valleys between them, higher toward the rim
+            return land * (60 + 2300 * ridge * ridge * lerp(0.75, 1.25, sstep(1500, 10500, d))) - 45 * (1 - land)
         case .city:
             return land * (22 + 14 * noise(x / 1500, z / 1500) + 700 * ridge * ridge * sstep(5000, 9500, d)) - 45 * (1 - land)
         }

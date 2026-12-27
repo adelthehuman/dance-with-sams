@@ -13,11 +13,14 @@
 		17E34AA4DDC7A91781E2E4A0 /* Difficulty.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A47ABA43AD56B52C0D1638B /* Difficulty.swift */; };
 		20EF30D52402B5A8237621A6 /* OverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED86C870C0BDCF85608733F4 /* OverlayView.swift */; };
 		229AB163646A5943768C062A /* KeyStick.swift in Sources */ = {isa = PBXBuildFile; fileRef = AADE6A6AEFDC56353EB2BEF7 /* KeyStick.swift */; };
+		2557E6D4CEFD469B24666F0B /* SurvivalViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C0B1E3F9B1EAF11919D523A /* SurvivalViews.swift */; };
 		26A95C6128510CBE9A35FC0E /* ExternalInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3724AA6130E007592CC453AD /* ExternalInput.swift */; };
 		336787FA029369C855A4EA2D /* Guns.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5354DEE4C1ECEAE8A335F68C /* Guns.swift */; };
+		351AAAB97C70E3C2F4A176E4 /* Survival.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98F9F8BA8319AA3EE932E989 /* Survival.swift */; };
 		3AA7B10A190D7B83E7105FF5 /* Textures.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22A39CBECF023CC2EA491FF2 /* Textures.swift */; };
 		440ADAF6912C90A1024E9F74 /* Replay.swift in Sources */ = {isa = PBXBuildFile; fileRef = A32469B62C1D04669BA88ED7 /* Replay.swift */; };
 		4F4C050CD64443732C335E29 /* GameModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A8404F2271C4865BEC39B69 /* GameModel.swift */; };
+		4FED4095210E5C16C86CB549 /* Strike.swift in Sources */ = {isa = PBXBuildFile; fileRef = 788B854C1B3B696C3AFB8069 /* Strike.swift */; };
 		546B90E97AEA383383D54004 /* Shaders.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32025AFF3926BB3C70F6D242 /* Shaders.swift */; };
 		604762782FA0B5EE431889FB /* Terrain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5433C5E69CAE36F12A42925D /* Terrain.swift */; };
 		6CE690D6BF3A1A66B2E50AEF /* AudioEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E61266154E809DC8135EB54 /* AudioEngine.swift */; };
@@ -25,16 +28,21 @@
 		7BD62ABCF69B21BC55094016 /* Renderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1652ACCFBD8972F2D5B06110 /* Renderer.swift */; };
 		7D224C8E38E223A23783D875 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 1679CA5E06F7F508F6F95A32 /* Assets.xcassets */; };
 		7DF25C6BB22EC93A5D1EF396 /* Acoustics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92735EE054FAECA5942A7EE1 /* Acoustics.swift */; };
+		84B01642EDE569E42C8F8596 /* PadInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0E4C0F13F32766AED33F2A /* PadInput.swift */; };
 		8D3D743A07D0C9C2A9786947 /* Stage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65EC8054191CA5181AB20E99 /* Stage.swift */; };
+		906289C119C540C81D1B8AD2 /* Airframe.swift in Sources */ = {isa = PBXBuildFile; fileRef = 798E6A5DF0F5600D521AFC4A /* Airframe.swift */; };
 		BB400AF600F3FEF4DB23D778 /* Threats.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC40167E3AF0F540045A4D5B /* Threats.swift */; };
 		BD96D76FD73DAAAC047C3A5F /* Aircraft.swift in Sources */ = {isa = PBXBuildFile; fileRef = 158349F2E19DC4FD64C5DB3A /* Aircraft.swift */; };
 		C8E619E36C07DDAADF889836 /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = F92BA0595DBAA17E1AAA06E1 /* LaunchScreen.storyboard */; };
+		D72FFA77C6969721C5590FA2 /* KillCam.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BA8814C47024F190E8E9290 /* KillCam.swift */; };
 		DBC1371603CD22A47D9171B2 /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = CEDA62B98ECD7F43220FEE3E /* App.swift */; };
+		F87CF22690A4BC39479AC235 /* Roads.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14E7FC933B7361717DAE1653 /* Roads.swift */; };
 		FCC1B782541E86CBE5E5CB98 /* GameViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5B513037B6EEC6BA47136DE /* GameViewController.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		0231D4D34D4DF0E05A08D4D9 /* Trophies.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Trophies.swift; sourceTree = "<group>"; };
+		14E7FC933B7361717DAE1653 /* Roads.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Roads.swift; sourceTree = "<group>"; };
 		158349F2E19DC4FD64C5DB3A /* Aircraft.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Aircraft.swift; sourceTree = "<group>"; };
 		1652ACCFBD8972F2D5B06110 /* Renderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Renderer.swift; sourceTree = "<group>"; };
 		1679CA5E06F7F508F6F95A32 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -44,11 +52,17 @@
 		43210066D7FB6781C5A9CD43 /* FlightLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlightLog.swift; sourceTree = "<group>"; };
 		5354DEE4C1ECEAE8A335F68C /* Guns.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Guns.swift; sourceTree = "<group>"; };
 		5433C5E69CAE36F12A42925D /* Terrain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Terrain.swift; sourceTree = "<group>"; };
+		5A0E4C0F13F32766AED33F2A /* PadInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadInput.swift; sourceTree = "<group>"; };
 		5A47ABA43AD56B52C0D1638B /* Difficulty.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Difficulty.swift; sourceTree = "<group>"; };
 		62BA3FECD17D0D4B7D4858C2 /* DanceWithSams.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = DanceWithSams.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		65EC8054191CA5181AB20E99 /* Stage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Stage.swift; sourceTree = "<group>"; };
+		6C0B1E3F9B1EAF11919D523A /* SurvivalViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SurvivalViews.swift; sourceTree = "<group>"; };
+		788B854C1B3B696C3AFB8069 /* Strike.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Strike.swift; sourceTree = "<group>"; };
+		798E6A5DF0F5600D521AFC4A /* Airframe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Airframe.swift; sourceTree = "<group>"; };
+		7BA8814C47024F190E8E9290 /* KillCam.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KillCam.swift; sourceTree = "<group>"; };
 		8E61266154E809DC8135EB54 /* AudioEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioEngine.swift; sourceTree = "<group>"; };
 		92735EE054FAECA5942A7EE1 /* Acoustics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Acoustics.swift; sourceTree = "<group>"; };
+		98F9F8BA8319AA3EE932E989 /* Survival.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Survival.swift; sourceTree = "<group>"; };
 		9A8404F2271C4865BEC39B69 /* GameModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameModel.swift; sourceTree = "<group>"; };
 		A32469B62C1D04669BA88ED7 /* Replay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Replay.swift; sourceTree = "<group>"; };
 		A5B513037B6EEC6BA47136DE /* GameViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameViewController.swift; sourceTree = "<group>"; };
@@ -97,12 +111,18 @@
 			children = (
 				92735EE054FAECA5942A7EE1 /* Acoustics.swift */,
 				158349F2E19DC4FD64C5DB3A /* Aircraft.swift */,
+				798E6A5DF0F5600D521AFC4A /* Airframe.swift */,
 				5A47ABA43AD56B52C0D1638B /* Difficulty.swift */,
 				43210066D7FB6781C5A9CD43 /* FlightLog.swift */,
 				D795DB567EF2AF2FD8512658 /* Game.swift */,
 				5354DEE4C1ECEAE8A335F68C /* Guns.swift */,
 				AADE6A6AEFDC56353EB2BEF7 /* KeyStick.swift */,
+				7BA8814C47024F190E8E9290 /* KillCam.swift */,
+				5A0E4C0F13F32766AED33F2A /* PadInput.swift */,
+				14E7FC933B7361717DAE1653 /* Roads.swift */,
 				65EC8054191CA5181AB20E99 /* Stage.swift */,
+				788B854C1B3B696C3AFB8069 /* Strike.swift */,
+				98F9F8BA8319AA3EE932E989 /* Survival.swift */,
 				5433C5E69CAE36F12A42925D /* Terrain.swift */,
 				CC40167E3AF0F540045A4D5B /* Threats.swift */,
 				0231D4D34D4DF0E05A08D4D9 /* Trophies.swift */,
@@ -129,6 +149,7 @@
 				F92BA0595DBAA17E1AAA06E1 /* LaunchScreen.storyboard */,
 				ED86C870C0BDCF85608733F4 /* OverlayView.swift */,
 				A32469B62C1D04669BA88ED7 /* Replay.swift */,
+				6C0B1E3F9B1EAF11919D523A /* SurvivalViews.swift */,
 			);
 			path = UI;
 			sourceTree = "<group>";
@@ -206,6 +227,7 @@
 			files = (
 				7DF25C6BB22EC93A5D1EF396 /* Acoustics.swift in Sources */,
 				BD96D76FD73DAAAC047C3A5F /* Aircraft.swift in Sources */,
+				906289C119C540C81D1B8AD2 /* Airframe.swift in Sources */,
 				DBC1371603CD22A47D9171B2 /* App.swift in Sources */,
 				6CE690D6BF3A1A66B2E50AEF /* AudioEngine.swift in Sources */,
 				17E34AA4DDC7A91781E2E4A0 /* Difficulty.swift in Sources */,
@@ -216,12 +238,18 @@
 				FCC1B782541E86CBE5E5CB98 /* GameViewController.swift in Sources */,
 				336787FA029369C855A4EA2D /* Guns.swift in Sources */,
 				229AB163646A5943768C062A /* KeyStick.swift in Sources */,
+				D72FFA77C6969721C5590FA2 /* KillCam.swift in Sources */,
 				735F58F7E138D8B596553815 /* Meshes.swift in Sources */,
 				20EF30D52402B5A8237621A6 /* OverlayView.swift in Sources */,
+				84B01642EDE569E42C8F8596 /* PadInput.swift in Sources */,
 				7BD62ABCF69B21BC55094016 /* Renderer.swift in Sources */,
 				440ADAF6912C90A1024E9F74 /* Replay.swift in Sources */,
+				F87CF22690A4BC39479AC235 /* Roads.swift in Sources */,
 				546B90E97AEA383383D54004 /* Shaders.swift in Sources */,
 				8D3D743A07D0C9C2A9786947 /* Stage.swift in Sources */,
+				4FED4095210E5C16C86CB549 /* Strike.swift in Sources */,
+				351AAAB97C70E3C2F4A176E4 /* Survival.swift in Sources */,
+				2557E6D4CEFD469B24666F0B /* SurvivalViews.swift in Sources */,
 				604762782FA0B5EE431889FB /* Terrain.swift in Sources */,
 				3AA7B10A190D7B83E7105FF5 /* Textures.swift in Sources */,
 				BB400AF600F3FEF4DB23D778 /* Threats.swift in Sources */,

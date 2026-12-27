@@ -169,6 +169,7 @@ final class OverlayView: UIView {
         guard let g = UIGraphicsGetCurrentContext() else { return }
         g.setShouldAntialias(sharp); g.setShouldSmoothFonts(false)
         if model.screen == .replay, let r = model.replay { replayLabels(g, r); return }
+        if model.screen == .killcam, let k = model.killCam { killLabels(g, k); return }
         guard model.screen == .playing || model.screen == .paused else { return }
         computeLayout()
         let game = model.game
@@ -181,6 +182,18 @@ final class OverlayView: UIView {
         banner(game)
     }
 
+    /// Over the kill cam: where the jet is, and how far the missile still has to go.
+    private func killLabels(_ g: CGContext, _ k: KillCam) {
+        guard !k.struck, let p = project(k.jet.pos) else { return }
+        let away = distance(k.jet.pos, k.launched ? k.shot.pos : k.site.pos), size = max(9, min(60, CGFloat(9000 / max(distance(k.jet.pos, camera.pos), 1)))), c = CGFloat(5)
+        for (x, y) in [(CGFloat(-1), CGFloat(-1)), (1, -1), (-1, 1), (1, 1)] {
+            let q = CGPoint(x: p.x + x * size, y: p.y + y * size)
+            line(g, [CGPoint(x: q.x - x * c, y: q.y), q, CGPoint(x: q.x, y: q.y - y * c)], green, 1)
+        }
+        text("YOU", CGPoint(x: p.x, y: p.y - size - 9), green, size: 10, align: 0.5)
+        text(String(format: "%.1f NM", away / 1852), CGPoint(x: p.x, y: p.y + size + 9), green, size: 10, align: 0.5)
+    }
+
     /// Map symbols over the replay: targets, sites, guns, base, the jet and the latest event.
     private func replayLabels(_ g: CGContext, _ r: ReplayControl) {
         let log = r.log, t = r.time
@@ -190,7 +203,7 @@ final class OverlayView: UIView {
         }
         for (i, s) in r.game.guns.enumerated() {
             guard let p = project(s.pos) else { continue }
-            if t < log.gunLost[i] ?? .infinity { text("AA", p, UIColor(red: 1, green: 0.6, blue: 0.2, alpha: 1), size: 9, align: 0.5) } else { cross(p, dim) }
+            if t < log.gunLost[i] ?? .infinity { text("CIWS", p, UIColor(red: 1, green: 0.6, blue: 0.2, alpha: 1), size: 9, align: 0.5) } else { cross(p, dim) }
         }
         for (i, s) in r.game.sams.enumerated() {
             guard let p = project(s.pos) else { continue }
@@ -202,7 +215,7 @@ final class OverlayView: UIView {
             guard let p = project(r.game.place(i, at: min(t, log.structureLost[i] ?? .infinity)).pos) else { continue }
             if t < log.structureLost[i] ?? .infinity { g.setStrokeColor(amber.cgColor); g.stroke(CGRect(x: p.x - 6, y: p.y - 6, width: 12, height: 12), width: 2) } else { cross(p, amber) }
         }
-        if let p = project(Airbase.center) { text("BASE", p, blue, size: 11, align: 0.5) }
+        if !r.game.survival, let p = project(Airbase.center) { text("BASE", p, blue, size: 11, align: 0.5) }
         if t <= log.jetEnd + 0.2, let j = log.sample(t), let p = project(j.pos) {
             text("\(Int(j.speed * 1.944)) KT  \(Int(j.pos.y * 3.281)) FT", CGPoint(x: p.x + 16, y: p.y - 14), .white, size: 11)
         }
@@ -249,9 +262,14 @@ final class OverlayView: UIView {
 
         if j.hp < 100 { text("DMG \(Int(100 - j.hp))%", CGPoint(x: c.x - dx, y: c.y + 34), j.hp < 60 ? red : amber, align: 1) }
 
+        if j.kind.hasBay {
+            let up = game.bay > 0
+            text(up ? "BAY OPEN" : "STEALTH", CGPoint(x: c.x - dx, y: c.y + (j.hp < 100 ? 49 : 34)), up ? (Int(game.time * 8) % 2 == 0 ? red : .white) : green, align: 1)
+        }
+
         // Friendly base
         let toBase = flatLength(Airbase.center - j.pos)
-        if !j.onGround && (game.needsBase || toBase < 9000) {
+        if !j.onGround && !game.survival && (game.needsBase || toBase < 9000) {
             let w = Airbase.center + V3(0, 8, 0)
             if let p = project(w), bounds.insetBy(dx: 30, dy: 45).contains(p) {
                 line(g, [CGPoint(x: p.x - 9, y: p.y - 14), CGPoint(x: p.x + 9, y: p.y - 14), CGPoint(x: p.x, y: p.y - 5), CGPoint(x: p.x - 9, y: p.y - 14)], blue, 2)
@@ -265,20 +283,35 @@ final class OverlayView: UIView {
 
         // Targets
         var shown = false, hidden: [V3] = [], labels: [CGPoint] = []
-        for s in game.structures where s.primary && s.alive {
-            let w = s.pos + V3(0, s.half.y, 0)
+        // Those on the move come first, so theirs is the label that shows where several are bunched together.
+        for s in game.structures.filter({ $0.primary && $0.alive }).sorted(by: { $0.route != nil && $1.route == nil }) {
+            let w = s.pos + V3(0, s.half.y, 0), moving = s.route != nil, strike = s.kind == .plant
             if let p = project(w), bounds.insetBy(dx: 30, dy: 45).contains(p) {
                 let r: CGFloat = max(9, min(40, CGFloat(26000 / max(distance(w, camera.pos), 1))))
-                g.setStrokeColor(amber.cgColor); g.stroke(CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2))
+                g.setStrokeColor((strike ? red : amber).cgColor); g.stroke(CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2), width: strike ? 2 : 1)
+                if moving, let q = project(w + V3(sinf(s.yaw), 0, -cosf(s.yaw)) * 120) {       // an arrow on the side it is heading for
+                    let l = max(hypot(q.x - p.x, q.y - p.y), 0.01), u = CGPoint(x: (q.x - p.x) / l, y: (q.y - p.y) / l), o = r / max(abs(u.x), abs(u.y)) + 4
+                    let b = CGPoint(x: p.x + u.x * o, y: p.y + u.y * o)
+                    g.setFillColor(amber.cgColor)
+                    g.addLines(between: [CGPoint(x: b.x + u.x * 9, y: b.y + u.y * 9), CGPoint(x: b.x - u.y * 6, y: b.y + u.x * 6), CGPoint(x: b.x + u.y * 6, y: b.y - u.x * 6)]); g.fillPath()
+                }
                 if labels.allSatisfy({ hypot($0.x - p.x, $0.y - p.y) > 26 }) {      // one distance per cluster
                     labels.append(p)
-                    text(String(format: "%.1f", flatLength(s.pos - j.pos) / 1852) + (s.route != nil ? " MOVING" : ""), CGPoint(x: p.x, y: p.y + r + 9), amber, align: 0.5)
+                    let name = strike ? "STRIKE TARGET " : (moving ? (s.kind == .ship ? "SHIP " : "CONVOY ") : "")
+                    text(name + String(format: "%.1f", flatLength(s.pos - j.pos) / 1852), CGPoint(x: p.x, y: p.y + r + (moving ? 17 : 9)), strike ? red : amber, align: 0.5)
                 }
                 shown = true
             } else { hidden.append(w) }
         }
         // One arrow is enough: the nearest target, and only when none is in view.
-        if !shown, let w = hidden.min(by: { distance($0, j.pos) < distance($1, j.pos) }) { edgeArrow(g, w, amber, "TGT") }
+        // Unless one is about to get away: then that is the one to find.
+        if let m = game.movers.first, m.left < 60, case let w = game.structures[m.index].pos, hidden.contains(where: { flatLength($0 - w) < 1 }) { edgeArrow(g, w, red, "DEST IN " + toGo(game, m.index)) }
+        else if !shown, let w = hidden.min(by: { distance($0, j.pos) < distance($1, j.pos) }) { edgeArrow(g, w, game.strikeOn ? red : amber, game.strikeOn ? "STRIKE" : "TGT") }
+        for m in game.movers {      // where it is heading
+            guard let d = game.structures[m.index].route?.end, flatLength(d - j.pos) < 7000, let p = project(d + V3(0, 60, 0)), bounds.insetBy(dx: 30, dy: 45).contains(p) else { continue }
+            line(g, [CGPoint(x: p.x - 5, y: p.y - 9), CGPoint(x: p.x + 5, y: p.y - 9), CGPoint(x: p.x, y: p.y), CGPoint(x: p.x - 5, y: p.y - 9)], .white)
+            text("DEST", CGPoint(x: p.x, y: p.y - 16), .white, size: 9, align: 0.5)
+        }
         if game.egress && game.outcome == nil {
             let e = game.exitPoint, w = V3(e.x, max(j.pos.y, 300), e.z), left = flatLength(e - j.pos) / 1852
             if let p = project(w), bounds.insetBy(dx: 30, dy: 45).contains(p) {
@@ -289,8 +322,10 @@ final class OverlayView: UIView {
             text(String(format: "EGRESS %03d  %.1f NM", game.exitDegrees, left), CGPoint(x: c.x, y: bounds.height - 24), amber, size: 13, align: 0.5, back: true)
         }
 
+        strikeCues(g, game)
         // Bomb fall line and pipper
-        if let ip = game.impactPoint, game.bombLock != nil || (!game.egress && game.ils == nil), let p = project(ip) {
+        // Always there while bombs are left. Only the last part of a landing, wheels down, hides it when there is nothing to hit.
+        if let ip = game.impactPoint, game.bombLock != nil || j.gear < 0.5, let p = project(ip) {
             if let v = camera.ndc(direction: j.vel).map(screen) { line(g, [v, p], green.withAlphaComponent(0.5)) }
             let hot = game.bombLock != nil, wall = game.bombBlocked
             let col = hot ? (wall ? amber : red) : green
@@ -302,6 +337,56 @@ final class OverlayView: UIView {
                 line(g, [CGPoint(x: q.x, y: q.y - 9), CGPoint(x: q.x + 9, y: q.y), CGPoint(x: q.x, y: q.y + 9), CGPoint(x: q.x - 9, y: q.y), CGPoint(x: q.x, y: q.y - 9)], red, 2)
             }
             if hot { text(wall ? "BLOCKED - GO STEEPER" : "RELEASE", CGPoint(x: p.x, y: p.y + 22), col, size: 13, align: 0.5) }
+        }
+    }
+
+    /// The nuclear strike: how far to go, when to let go, and then how far to run.
+    private func strikeCues(_ g: CGContext, _ game: Game) {
+        guard game.outcome == nil, let s = game.strikeTarget else { return }
+        let x = bounds.midX, y = bounds.height - 24, d = flatLength(s.pos - game.jet.pos), nm = { (m: Float) in String(format: "%.1f NM", m / 1852) }
+        let blink = Int(game.time * 5) % 2 == 0
+        if let cue = game.strikeCue {
+            switch cue {
+            case .tooFar: text("LOCK RANGE \(nm(game.jet.kind.lockRange))  -  NOW \(nm(d))", CGPoint(x: x, y: y), amber, size: 13, align: 0.5, back: true)
+            case .turnIn: text("POINT AT THE TARGET TO LOCK", CGPoint(x: x, y: y), amber, size: 13, align: 0.5, back: true)
+            case .locking: text("LOCKING", CGPoint(x: x, y: y), green, size: 14, align: 0.5, back: true)
+            case .ready: text("LOCK  -  FIRE", CGPoint(x: x, y: y), blink ? red : .white, size: 18, align: 0.5, back: true)
+            case .tooClose: text("TOO CLOSE  -  TURN AWAY", CGPoint(x: x, y: y), red, size: 13, align: 0.5, back: true)
+            }
+            seekerBox(g, game, s.pos + V3(0, s.half.y, 0))
+        } else if let t = game.fuse {
+            let safe = d > Game.safeRadius
+            text((safe ? "KEEP GOING" : "RUN") + "  -  BLAST IN \(Int(t.rounded(.up)))  -  \(nm(d)) OF \(nm(Game.safeRadius))", CGPoint(x: x, y: y), safe ? green : (blink ? red : .white), size: 14, align: 0.5, back: true)
+        } else if let w = game.shocks.last(where: { $0.nuclear && !$0.reachedJet }), game.time - w.born < 25 {
+            let gap = max(0, distance(w.pos, game.jet.pos) - w.radius(game.time)) / 1852, left = Game.safeRadius - distance(w.pos, game.jet.pos)
+            text(String(format: "SHOCKWAVE %.1f BEHIND  -  ", gap) + (left > 0 ? "SAFE IN \(nm(left))" : "CLEAR"), CGPoint(x: x, y: y - 22), left > 0 ? (blink ? red : .white) : green, size: 13, align: 0.5, back: true)
+        }
+    }
+
+    /// The lock-on: brackets leave the nose, turning and closing in on the target, then snap shut in red.
+    private func seekerBox(_ g: CGContext, _ game: Game, _ target: V3) {
+        let k = CGFloat(game.seeker)
+        guard k > 0, let q = project(target), let nose = camera.ndc(direction: game.jet.fwd).map(screen) else { return }
+        let locked = k >= 1, ease = k * k * (3 - 2 * k), pulse = locked ? CGFloat(2 * sin(Double(game.time) * 22)) : 0
+        let c = CGPoint(x: nose.x + (q.x - nose.x) * ease, y: nose.y + (q.y - nose.y) * ease)
+        if model.firstPerson {      // through the pilot's own HUD: one diamond sliding from the centre onto the target
+            let e = 24 - 6 * ease + pulse, d = locked ? red : green
+            line(g, [CGPoint(x: c.x, y: c.y - e), CGPoint(x: c.x + e, y: c.y), CGPoint(x: c.x, y: c.y + e), CGPoint(x: c.x - e, y: c.y), CGPoint(x: c.x, y: c.y - e)], d, 2)
+            if locked { text("LOCK", CGPoint(x: c.x, y: c.y - e - 12), red, size: 13, align: 0.5) }
+            return
+        }
+        let r = 74 + (19 - 74) * ease + pulse, turn = (1 - ease) * .pi, col = locked ? red : (Int(game.time * (6 + 14 * game.seeker)) % 2 == 0 ? green : .white)
+        func at(_ x: CGFloat, _ y: CGFloat, _ a: CGFloat) -> CGPoint { CGPoint(x: c.x + x * cos(a) - y * sin(a), y: c.y + x * sin(a) + y * cos(a)) }
+        for s in 0..<4 {        // four corners
+            let a = turn + CGFloat(s) * .pi / 2
+            line(g, [at(r, r * 0.45, a), at(r, r, a), at(r * 0.45, r, a)], col, 2)
+        }
+        if locked {             // a diamond inside, like a missile seeker's own symbol
+            let e = r * 1.0
+            line(g, [at(0, -e, 0), at(e, 0, 0), at(0, e, 0), at(-e, 0, 0), at(0, -e, 0)], red, 2)
+            text("LOCK", CGPoint(x: c.x, y: c.y - r - 12), red, size: 13, align: 0.5)
+        } else {
+            g.setLineDash(phase: CGFloat(game.time * 20), lengths: [3, 4]); line(g, [c, q], col.withAlphaComponent(0.6)); g.setLineDash(phase: 0, lengths: [])
         }
     }
 
@@ -334,6 +419,9 @@ final class OverlayView: UIView {
         needle(CGPoint(x: x, y: c.y - arm), CGPoint(x: x, y: c.y + arm), ils.course)
         needle(CGPoint(x: c.x - arm, y: h), CGPoint(x: c.x + arm, y: h), ils.slope)
     }
+
+    /// Distance a convoy or ship has left before it arrives, in nautical miles.
+    private func toGo(_ game: Game, _ i: Int) -> String { String(format: "%.1f", (game.structures[i].route?.toGo(game.time) ?? 0) / 1852) }
 
     private func ladder(_ g: CGContext, _ j: Aircraft) {
         let c = CGPoint(x: bounds.midX, y: bounds.midY), focal = bounds.midY / CGFloat(camera.tanY)
@@ -376,14 +464,15 @@ final class OverlayView: UIView {
             let on = Int(game.time * (Game.timeToImpact(m, game.jet) < 3.5 ? 16 : 7)) % 2 == 0
             if let p = project(m.pos), bounds.insetBy(dx: 10, dy: 30).contains(p) {
                 if on { line(g, [CGPoint(x: p.x, y: p.y - 10), CGPoint(x: p.x + 10, y: p.y), CGPoint(x: p.x, y: p.y + 10), CGPoint(x: p.x - 10, y: p.y), CGPoint(x: p.x, y: p.y - 10)], red, 2) }
+                if m.homing { g.setFillColor(red.cgColor); g.fill(CGRect(x: p.x - 3, y: p.y - 3, width: 6, height: 6)) }       // on its own radar: hiding no longer helps
                 text(String(format: "%.1f", dist / 1852), CGPoint(x: p.x, y: p.y + 17), red, size: 10, align: 0.5)
             } else { edgeArrow(g, m.pos, red, String(format: "%.1f", dist / 1852)) }
         }
         let orange = UIColor(red: 1, green: 0.6, blue: 0.2, alpha: 1)
-        for s in game.guns where !s.dead && distance(s.pos, camera.pos) < AAGun.flakRange {
+        for s in game.guns where !s.dead && distance(s.pos, camera.pos) < 4600 {
             if let p = project(s.muzzlePos), bounds.insetBy(dx: 20, dy: 40).contains(p) {
                 line(g, [CGPoint(x: p.x - 4, y: p.y + 3), CGPoint(x: p.x, y: p.y - 4), CGPoint(x: p.x + 4, y: p.y + 3), CGPoint(x: p.x - 4, y: p.y + 3)], orange)
-                text("AA", CGPoint(x: p.x, y: p.y - 11), orange, size: 9, align: 0.5)
+                text("CIWS", CGPoint(x: p.x, y: p.y - 11), orange, size: 9, align: 0.5)
             }
         }
         for s in game.sams where s.alive && s.state != .search {
@@ -419,6 +508,16 @@ final class OverlayView: UIView {
             line(g, [c, p], amber.withAlphaComponent(0.6))
             text("E", p, amber, size: 12, align: 0.5)
         }
+        if j.kind.hasBay {       // how close each radar has to be to see the stealth jet right now
+            g.saveGState(); g.addEllipse(in: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)); g.clip()
+            g.setStrokeColor((game.bay > 0 ? red : green).withAlphaComponent(game.bay > 0 ? 0.5 : 0.35).cgColor)
+            for s in game.sams where s.alive && s.awake {
+                let m = s.pos - j.pos, q = CGFloat(SAMSite.detectRange * game.visibility) * scale
+                let at = CGPoint(x: c.x + CGFloat(m.x * cosf(h) + m.z * sinf(h)) * scale, y: c.y + CGFloat(-m.x * sinf(h) + m.z * cosf(h)) * scale)
+                g.strokeEllipse(in: CGRect(x: at.x - q, y: at.y - q, width: q * 2, height: q * 2))
+            }
+            g.restoreGState()
+        }
         for s in game.sams where s.alive && s.awake {
             let (p, inside) = plot(s.pos)
             let col = s.state == .search ? green : (s.state == .track ? amber : red)
@@ -427,20 +526,51 @@ final class OverlayView: UIView {
             }
             text("S", p, col, size: 11, align: 0.5)
         }
-        for s in game.guns where !s.dead {        // small orange marks: AA guns
+        for s in game.guns where !s.dead {        // small orange marks: close-in guns
             let (p, inside) = plot(s.pos)
             if inside { g.setFillColor(UIColor(red: 1, green: 0.55, blue: 0.1, alpha: 1).cgColor); g.fill(CGRect(x: p.x - 1, y: p.y - 3, width: 3, height: 6)) }
         }
+        for m in game.movers {      // the road or sea lane still ahead of each convoy and ship, and where it ends
+            guard let w = game.structures[m.index].route else { continue }
+            let urgent = m.left < 60, col = urgent ? red : UIColor(white: 1, alpha: 0.4)
+            var last: CGPoint?
+            for s in stride(from: w.travelled(game.time), to: w.lane.length + 150, by: 150) {
+                let q = w.lane.at(s), (p, inside) = plot(V3(q.x, 0, q.y))
+                if inside, let l = last { line(g, [l, p], col) }
+                last = inside ? p : nil
+            }
+            let (p, inside) = plot(w.end)
+            if inside { g.setFillColor((urgent ? red : UIColor.white).cgColor); g.fillEllipse(in: CGRect(x: p.x - 2.5, y: p.y - 2.5, width: 5, height: 5)) }
+        }
         for s in game.structures where s.primary && s.alive {
             let (tp, _) = plot(s.pos)
-            g.setStrokeColor(amber.cgColor); g.stroke(CGRect(x: tp.x - 3, y: tp.y - 3, width: 6, height: 6))
+            if s.kind == .plant {       // red: the ground the blast will sweep; dashed: where the seeker can lock
+                g.saveGState(); g.addEllipse(in: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)); g.clip()
+                let m = s.pos - j.pos, at = CGPoint(x: c.x + CGFloat(m.x * cosf(h) + m.z * sinf(h)) * scale, y: c.y + CGFloat(-m.x * sinf(h) + m.z * cosf(h)) * scale)
+                func ring(_ radius: Float, _ col: UIColor) { let q = CGFloat(radius) * scale; g.setStrokeColor(col.cgColor); g.strokeEllipse(in: CGRect(x: at.x - q, y: at.y - q, width: q * 2, height: q * 2)) }
+                ring(Game.safeRadius, red)
+                if game.bombsLeft > 0 { g.setLineDash(phase: 0, lengths: [4, 4]); ring(game.jet.kind.lockRange, amber); g.setLineDash(phase: 0, lengths: []) }
+                g.restoreGState()
+                g.setFillColor(red.cgColor); g.fill(CGRect(x: tp.x - 4, y: tp.y - 4, width: 8, height: 8))
+            } else if s.route != nil {        // on the move: an arrowhead along its heading
+                let a = CGFloat(s.yaw - h), u = CGPoint(x: sin(a), y: -cos(a))
+                line(g, [CGPoint(x: tp.x + u.x * 6, y: tp.y + u.y * 6), CGPoint(x: tp.x - u.x * 4 - u.y * 4, y: tp.y - u.y * 4 + u.x * 4), CGPoint(x: tp.x - u.x * 4 + u.y * 4, y: tp.y - u.y * 4 - u.x * 4), CGPoint(x: tp.x + u.x * 6, y: tp.y + u.y * 6)], amber)
+            } else { g.setStrokeColor(amber.cgColor); g.stroke(CGRect(x: tp.x - 3, y: tp.y - 3, width: 6, height: 6)) }
+        }
+        if game.survival {      // the edge of the arena
+            g.saveGState(); g.addEllipse(in: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)); g.clip()
+            let m = -j.pos, q = CGFloat(Survival.radius) * scale
+            let at = CGPoint(x: c.x + CGFloat(m.x * cosf(h) + m.z * sinf(h)) * scale, y: c.y + CGFloat(-m.x * sinf(h) + m.z * cosf(h)) * scale)
+            g.setStrokeColor(blue.cgColor); g.strokeEllipse(in: CGRect(x: at.x - q, y: at.y - q, width: q * 2, height: q * 2)); g.restoreGState()
         }
         // Base: a line along the strip, with the arrow showing which way to land from here.
+        if !game.survival {
         let b = plot(Airbase.center).0, way = CGFloat(game.landingDirection)
         let u = CGPoint(x: CGFloat(sinf(h)) * way, y: CGFloat(cosf(h)) * way), len = max(10, CGFloat(Airbase.halfLength) * scale)
         let tip = CGPoint(x: b.x + u.x * len, y: b.y + u.y * len), tail = CGPoint(x: b.x - u.x * len, y: b.y - u.y * len)
         line(g, [tail, tip], blue, 2)
         line(g, [CGPoint(x: tip.x - u.x * 6 - u.y * 5, y: tip.y - u.y * 6 + u.x * 5), tip, CGPoint(x: tip.x - u.x * 6 + u.y * 5, y: tip.y - u.y * 6 - u.x * 5)], blue, 2)
+        }
         text("\(Int(OverlayView.ranges[rangeIndex] / 1852)) NM", CGPoint(x: c.x, y: c.y + r / 2 + 8), dim, size: 9, align: 0.5)
         for m in game.missiles {
             let (p, _) = plot(m.pos)
@@ -448,6 +578,8 @@ final class OverlayView: UIView {
             g.setFillColor((m.guiding ? (blink ? red : UIColor.white) : dim).cgColor)
             g.fill(CGRect(x: p.x - 2, y: p.y - 2, width: 5, height: 5))
         }
+        g.setFillColor(UIColor.white.cgColor)
+        for b in game.bombs { let p = plot(b.pos).0; g.fill(CGRect(x: p.x.rounded() - 1, y: p.y.rounded() - 1, width: 3, height: 3)) }        // bombs and the nuclear missile
         line(g, [CGPoint(x: c.x, y: c.y - 5), CGPoint(x: c.x + 4, y: c.y + 4), CGPoint(x: c.x - 4, y: c.y + 4), CGPoint(x: c.x, y: c.y - 5)], .white)
     }
 
@@ -471,6 +603,13 @@ final class OverlayView: UIView {
         g.setStrokeColor(dim.cgColor); g.stroke(t)
         text(braking ? "BRAKE" : (v > ab ? "BURNER" : "PWR"), CGPoint(x: t.midX, y: t.minY - 10), braking ? blue : (v > ab ? amber : .white), size: 10, align: 0.5)
 
+        if game.survival {
+            let x = lay.stick.x - lay.stickR, y = 20 + topPad, best = model.board.entries.first?.score ?? 0, t = Int(game.survived)
+            text(String(format: "%d:%02d", t / 60, t % 60), CGPoint(x: x, y: y), .white, size: 18)
+            text("WAVE \(max(1, game.wave))", CGPoint(x: x + 62, y: y + 1), amber, size: 12)
+            text("SCORE \(game.score)", CGPoint(x: x, y: y + 19), game.score > best ? green : .white, size: 12)
+            if best > 0 { text("BEST \(best)", CGPoint(x: x, y: y + 34), dim, size: 10) }
+        } else {
         // Fuel, with a mark at the level where it is time to head home
         let f = CGFloat(game.jet.fuel), low = game.jet.fuel < Game.lowFuel, fc = game.jet.fuel < 0.1 ? red : (low ? amber : green)
         let fr = CGRect(x: lay.stick.x - lay.stickR + 34, y: 16 + topPad, width: 112, height: 14)
@@ -480,6 +619,15 @@ final class OverlayView: UIView {
         let mx = fr.minX + 2 + (fr.width - 4) * CGFloat(Game.lowFuel)
         line(g, [CGPoint(x: mx, y: fr.minY), CGPoint(x: mx, y: fr.maxY)], .white)
         g.setStrokeColor(dim.cgColor); g.stroke(fr)
+
+        // Time left before each moving target arrives, most urgent first
+        if game.outcome == nil {
+            for (n, m) in game.movers.enumerated() {
+                let c = m.left < 60 ? (m.left < 30 && Int(game.time * 4) % 2 == 0 ? UIColor.white : red) : (n == 0 ? amber : dim)
+                text((game.structures[m.index].kind == .ship ? "SHIP " : "CONVOY ") + toGo(game, m.index) + " NM" + (n == 0 ? " TO GO" : ""), CGPoint(x: fr.minX, y: fr.maxY + 14 + CGFloat(n) * 16), c, size: 12)
+            }
+        }
+        }
 
         let hint = model.style
         if hint == .touch {
@@ -496,6 +644,8 @@ final class OverlayView: UIView {
         g.fillEllipse(in: CGRect(x: k.x - kr, y: k.y - kr, width: kr * 2, height: kr * 2))
         } else { legend(g, hint) }
 
+        if hint != .touch { text(hint.map, CGPoint(x: lay.radar.x - lay.radarR + 6, y: lay.radar.y - lay.radarR + 8), dim, size: 10, align: 0.5) }
+        if !game.survival {
         // Chaff
         chaffFlash = max(0, chaffFlash - 0.08)
         let q = lay.chaff, qr = lay.chaffR
@@ -507,7 +657,6 @@ final class OverlayView: UIView {
                 if GameModel.isMac { text(label, CGPoint(x: p.x - r - 7, y: p.y), .white, size: 10, align: 1) }
                 else { text(label, CGPoint(x: p.x, y: p.y - r - 8), .white, size: 10, align: 0.5) }
             }
-            text(hint.map, CGPoint(x: lay.radar.x - lay.radarR + 6, y: lay.radar.y - lay.radarR + 8), dim, size: 10, align: 0.5)
         }
         let small = GameModel.isMac
         text("CHAFF", CGPoint(x: q.x, y: q.y - 6), .white, size: small ? 9 : 10, align: 0.5)
@@ -519,8 +668,10 @@ final class OverlayView: UIView {
         g.setFillColor((empty ? panel : red.withAlphaComponent(0.6 + bombFlash * 0.4)).cgColor)
         g.fillEllipse(in: CGRect(x: b.x - br, y: b.y - br, width: br * 2, height: br * 2))
         g.setStrokeColor(UIColor.white.withAlphaComponent(0.8).cgColor); g.strokeEllipse(in: CGRect(x: b.x - br, y: b.y - br, width: br * 2, height: br * 2))
-        text("BOMB", CGPoint(x: b.x, y: b.y - (small ? 6 : 7)), .white, size: small ? 9 : 12, align: 0.5)
+        text(game.strikeOn ? "NUKE" : "BOMB", CGPoint(x: b.x, y: b.y - (small ? 6 : 7)), .white, size: small ? 9 : 12, align: 0.5)
         text("x\(game.bombsLeft)", CGPoint(x: b.x, y: b.y + (small ? 6 : 8)), .white, size: small ? 11 : 12, align: 0.5)
+
+        }
 
         // Rudder
         if hint == .touch { for (rc, dir) in [(lay.rudderL, CGFloat(-1)), (lay.rudderR, 1)] {
@@ -550,7 +701,7 @@ final class OverlayView: UIView {
         g.fill(CGRect(x: c.x + CGFloat(model.stick.x) * (r - 4) - 3, y: c.y + CGFloat(model.stick.y) * (r - 4) - 3, width: 6, height: 6))
         g.fill(CGRect(x: c.x + CGFloat(model.rudder) * (r - 4) - 2, y: c.y + r + 3, width: 4, height: 6))
         guard model.game.time < 14 else { return }
-        let rows = [(s.steer, "FLY"), (s.power, "POWER"), (s.rudder.0 + " / " + s.rudder.1, "RUDDER"), (s.bomb, "BOMB"), (s.chaff, "CHAFF"), (s.map, "MAP RANGE"), (s.camera, "CAMERA"), (s.pause, "PAUSE")]
+        let rows = [(s.steer, "FLY"), (s.power, "POWER"), (s.rudder.0 + " / " + s.rudder.1, "RUDDER"), (s.bomb, "BOMB"), (s.chaff, "CHAFF"), (s.map, "MAP RANGE"), (s.camera, "CAMERA"), (s.pause, "PAUSE")].filter { !model.game.survival || ($0.1 != "BOMB" && $0.1 != "CHAFF") }
         let x = c.x - r, top = c.y - r - 18 - CGFloat(rows.count) * 15
         g.setFillColor(panel.cgColor); g.fill(CGRect(x: x, y: top - 6, width: 168, height: CGFloat(rows.count) * 15 + 12))
         for (i, k) in rows.enumerated() {
@@ -562,11 +713,22 @@ final class OverlayView: UIView {
     private func banner(_ game: Game) {
         let x = bounds.midX, blink = Int(game.time * 5) % 2 == 0
         var y: CGFloat = 92 + topPad
+        if game.survival && game.countdown > 0 && game.outcome == nil {      // free flight until they may fire
+            text("ENEMIES FIRE IN", CGPoint(x: x, y: 124 + topPad), .white, size: 13, align: 0.5, back: true)
+            text("\(Int(game.countdown.rounded(.up)))", CGPoint(x: x, y: 158 + topPad), game.countdown < 3 ? red : amber, size: 44, align: 0.5)
+        }
         if game.messageTime > 0 { text(game.message, CGPoint(x: x, y: y), .white, size: 14, align: 0.5, back: true) }
         guard game.jet.alive, game.outcome == nil else { return }
+        let news = game.time - game.updatedAt
+        if news < 7 && game.bombsLeft > 0 {
+            let on = news > 1.6 || Int(news * 6) % 2 == 0
+            if on { text("MISSION UPDATE", CGPoint(x: x, y: 96 + topPad), red, size: 24, align: 0.5, back: true) }
+            if news > 0.8 { text("NEW TARGET FOUND - HEAVY SAM DEFENCES", CGPoint(x: x, y: 122 + topPad), .white, size: 13, align: 0.5, back: true) }
+            if news > 1.8 { text("ONE NUCLEAR MISSILE: LOCK ON, FIRE, THEN RUN", CGPoint(x: x, y: 142 + topPad), .white, size: 13, align: 0.5, back: true) }
+        }
         if game.jet.stall > 0.25 { text(game.jet.stalled ? "STALL - EASE OFF, ADD POWER" : "SLOW", CGPoint(x: x, y: bounds.height * 0.66), game.jet.stalled ? red : amber, size: 14, align: 0.5, back: true) }
         y = 62 + topPad                       // above the jet, below the heading tape
-        if game.servicing { text("BOMBS \(game.bombsLeft)/\(Game.bombLoad)   CHAFF \(game.chaffLeft)/\(Game.chaffLoad)   REPAIR \(Int(game.jet.hp))%   FUEL \(Int(game.jet.fuel * 100))%", CGPoint(x: x, y: y), blue, size: 14, align: 0.5, back: true) }
+        if game.servicing { text("BOMBS \(game.bombsLeft)/\(game.fullLoad)   CHAFF \(game.chaffLeft)/\(game.chaffLoad)   REPAIR \(Int(game.jet.hp))%   FUEL \(Int(game.jet.fuel * 100))%", CGPoint(x: x, y: y), blue, size: 14, align: 0.5, back: true) }
         else if game.groundWarning() && blink { text("PULL UP", CGPoint(x: x, y: y), red, size: 20, align: 0.5, back: true) }
         else if let m = game.closestMissile {
             let d = m.pos - game.jet.pos

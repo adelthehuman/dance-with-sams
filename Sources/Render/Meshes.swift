@@ -84,6 +84,28 @@ enum Models {
         }
         return b
     }
+    /// Stealth fighter: flat, sharp-edged, with canted fins and nothing hung outside.
+    static func ghost() -> Builder {
+        var b = Builder()
+        let grey = V3(0.47, 0.51, 0.57), dark = V3(0.34, 0.37, 0.43), black = V3(0.05, 0.05, 0.06)
+        b.loft([[-9.4, 0.03, 0.03, 0], [-7.4, 0.55, 0.36, 0.02], [-5.4, 0.92, 0.6, 0.1], [-3, 1.3, 0.72, 0.12], [1.5, 1.9, 0.62, 0.08], [5.6, 1.75, 0.42, 0.06], [7.6, 1.5, 0.3, 0.04]], 6, grey, .panel, cap: V3(0.14, 0.13, 0.13))
+        b.loft([[-7.1, 0.05, 0.05, 0.4], [-6, 0.42, 0.46, 0.56], [-4.4, 0.5, 0.6, 0.68], [-2.3, 0.2, 0.2, 0.78]], 6, V3(0.4, 0.33, 0.16), .plain)
+        for s in [Float(-1), 1] {
+            b.box([s * 1.5, -0.18, -1.4], [0.5, 0.5, 2.2], dark, .panel, tile: 4)
+            b.quad([s * 1.02, 0.3, -3.62], [s * 1.98, 0.3, -3.62], [s * 1.98, -0.66, -3.62], [s * 1.02, -0.66, -3.62], black, .plain, out: [0, 0, -1])
+            b.plate([s * 1.4, 0.05, -2.6], [s * 6.6, -0.02, 2.3], [s * 6.6, -0.02, 3.5], [s * 1.4, 0.05, 4.9], 0.1, grey, .panel)      // clipped diamond wing
+            b.plate([s * 1.5, 0.02, 4.9], [s * 4.3, -0.05, 6.9], [s * 4.1, -0.05, 8.1], [s * 1.5, 0.02, 8.4], 0.07, dark, .panel)
+            b.plate([s * 1.5, 0.35, 3.3], [s * 3, 2.7, 5.3], [s * 3, 2.7, 6.9], [s * 1.5, 0.35, 6.6], 0.08, dark, .panel)               // fins lean outward
+            b.box([s * 0.75, 0.04, 7.7], [0.55, 0.26, 0.7], V3(0.2, 0.19, 0.19), .plain)
+        }
+        return b
+    }
+    /// One bomb bay door, hinged along x = 0; `s` is the side it hangs on.
+    static func bayDoor(_ s: Float) -> Builder {
+        var b = Builder()
+        b.plate([0, 0, -2.2], [-s * 0.62, 0, -2], [-s * 0.62, 0, 2], [0, 0, 2.2], 0.03, V3(0.8, 0.8, 0.78), .panel)
+        return b
+    }
     static let wingPivot = V3(2.1, 0.16, 0.7)
     /// Outer wing at its widest spread, relative to the pivot. `s` is +1 for the right wing.
     static func wing(_ s: Float) -> Builder {
@@ -126,14 +148,18 @@ enum Models {
     }
     static func gunBase() -> Builder {
         var b = Builder()
-        b.box([0, 0.9, 0], [2, 0.9, 2.4], V3(0.4, 0.42, 0.3), .camo, tile: 5)
+        b.box([0, 0.8, 0], [1.9, 0.8, 1.9], V3(0.5, 0.52, 0.54), .panel, tile: 4)
+        for x in [Float(-1.25), 1.25] { b.box([x, 2.5, 0.2], [0.22, 1.1, 0.7], V3(0.6, 0.62, 0.64), .plain) }
         for (x, z, w, d) in [(Float(0), Float(-5), Float(5), Float(0.9)), (0, 5, 5, 0.9), (-5, 0, 0.9, 5), (5, 0, 0.9, 5)] { b.box([x, 0.7, z], [w, 0.7, d], V3(0.6, 0.52, 0.36), .sand, tile: 4) }
         return b
     }
     static func gunBarrels() -> Builder {       // points along -Z, pivot at origin
         var b = Builder()
-        b.box([0, 0, 0.4], [0.9, 0.6, 1.1], V3(0.33, 0.36, 0.26), .panel, tile: 3)
-        for x in [Float(-0.5), 0.5] { b.box([x, 0.1, -2.6], [0.13, 0.13, 2.2], V3(0.14, 0.15, 0.15), .plain) }
+        b.box([0, 0, 0.3], [0.85, 0.6, 1.2], V3(0.55, 0.57, 0.6), .panel, tile: 3)
+        b.box([0, -0.9, 0.2], [0.6, 0.35, 0.6], V3(0.4, 0.42, 0.45), .plain)            // ammunition drum
+        b.loft([[-3.6, 0.2, 0.2, 0], [-3.3, 0.26, 0.26, 0], [-0.8, 0.26, 0.26, 0]], 6, V3(0.13, 0.14, 0.15), .plain, cap: V3(0.05, 0.05, 0.05))
+        b.box([0, 1.7, 0.3], [0.8, 1.1, 0.8], V3(0.93, 0.94, 0.95), .plain)             // white radar housing
+        b.box([0, 3, 0.3], [0.55, 0.25, 0.55], V3(0.93, 0.94, 0.95), .plain)
         return b
     }
     static func samLauncher() -> Builder {      // points along -Z, pivot at origin
@@ -180,6 +206,21 @@ enum Models {
             b.box([0, 11.5, -44], [5, 2.5, 6], V3(0.5, 0.53, 0.58), .panel, tile: 5)
             b.box([0, 12, -54], [0.6, 0.6, 7], V3(0.3, 0.32, 0.35), .plain)
             b.box([0, 9.3, 66], [11, 0.3, 14], V3(0.9, 0.9, 0.9), .stripes, tile: 14)
+        case .plant:        // weapons works: a dome between two cooling towers, and halls in front
+            func up(_ x: Float, _ z: Float, _ rings: [(Float, Float)], _ c: V3, _ t: Tex) {      // (height, radius) from the ground up
+                for i in 0..<(rings.count - 1) { for k in 0..<12 {
+                    func p(_ q: (Float, Float), _ k: Int) -> V3 { let a = Float(k) / 12 * 2 * .pi; return V3(x + cosf(a) * q.1, q.0, z + sinf(a) * q.1) }
+                    let a = p(rings[i], k), e = p(rings[i], k + 1), d = p(rings[i + 1], k + 1), f = p(rings[i + 1], k), m = (a + d) / 2
+                    b.quad(a, e, d, f, c, t, rep: [1, 2], out: V3(m.x - x, 2, m.z - z))
+                } }
+            }
+            up(0, 6, [(0, 27), (22, 27), (36, 23), (46, 14), (50, 0.5)], V3(0.82, 0.82, 0.78), .concrete)
+            for s in [Float(-1), 1] {
+                up(s * 48, -18, [(0, 21), (26, 15), (48, 12), (68, 14)], V3(0.74, 0.72, 0.68), .concrete)
+                b.box([s * 46, 8, 34], [20, 8, 15], V3(0.55, 0.57, 0.6), .windows, top: .concrete, tile: 16)
+                b.box([s * 46, 61, -18], [14.6, 2, 14.6], V3(1, 1, 1), .stripes, tile: 12)
+            }
+            b.box([0, 6, 44], [22, 6, 9], V3(0.6, 0.58, 0.52), .windows, top: .concrete, tile: 12)
         case .hangar:
             let n = 6
             for k in 0..<n {
@@ -252,6 +293,24 @@ enum Models {
     }
 }
 
+/// Dirt or asphalt laid over the ground along the convoys' routes.
+func buildRoads(_ t: Terrain, _ th: Theme, _ lanes: [Lane]) -> Builder {
+    var b = Builder()
+    let town = t.map == .city, step: Float = 16, half: Float = 7
+    let dirt = simd_mix(th.sand, th.rock, V3(repeating: 0.5)) * 0.72, asphalt = V3(0.27, 0.27, 0.29) * (th.night ? 0.6 : 1)
+    for l in lanes {
+        var last: (V3, V3)?
+        for s in stride(from: Float(0), through: l.length, by: step) {
+            let p = l.at(s), d = simd_normalize(l.at(s + 6) - l.at(s - 6)), r = SIMD2<Float>(-d.y, d.x) * half
+            func edge(_ q: SIMD2<Float>) -> V3 { V3(q.x, t.surface(q.x, q.y) + 0.4, q.y) }
+            let e = (edge(p - r), edge(p + r))
+            if let o = last { b.quad(o.0, o.1, e.1, e.0, town ? asphalt : dirt, town ? .concrete : .sand, rep: [2, 2], out: [0, 1, 0]) }
+            last = e
+        }
+    }
+    return b
+}
+
 struct Theme {
     var fog = V3(0.66, 0.77, 0.86), zenith = V3(0.16, 0.36, 0.7)
     var low = V3(0.34, 0.5, 0.2), high = V3(0.42, 0.45, 0.24), rock = V3(0.5, 0.45, 0.4), snow = V3(0.93, 0.95, 1)
@@ -283,6 +342,8 @@ struct Theme {
             t.sand = t.low; t.ground = .snow; t.plane = .snow; t.water = t.low; t.snowLine = 260
         case .ocean:
             t.water = [0.07, 0.3, 0.52]; t.low = [0.34, 0.46, 0.22]
+        case .mountains:
+            t.low = [0.3, 0.4, 0.22]; t.high = [0.44, 0.43, 0.36]; t.rock = [0.44, 0.4, 0.38]; t.sand = t.low; t.plane = .grass; t.water = t.low; t.snowLine = 1050
         case .city:
             t.low = [0.38, 0.44, 0.26]; t.sand = t.low; t.plane = .grass; t.water = t.low; t.snowLine = 9000
         }
@@ -315,7 +376,10 @@ struct Theme {
 
 struct Chunk { let ground: Mesh; let trees: Mesh?; let city: Mesh?; let center: V3; let radius: Float }
 
-func buildTerrain(_ t: Terrain, _ th: Theme, _ dev: MTLDevice, base: V3, sams: [V3], roads: [V3]) -> [Chunk] {
+func buildTerrain(_ t: Terrain, _ th: Theme, _ dev: MTLDevice, base: V3, sams: [V3], depots: [V3], lanes: [Lane]) -> [Chunk] {
+    // No trees on or beside a road: squares of 40 m that one passes through, and those around them.
+    var paved = Set<SIMD2<Int32>>()
+    for l in lanes { for s in stride(from: Float(0), to: l.length, by: 20) { let p = l.at(s) / 40; for x in -1...1 { for y in -1...1 { paved.insert([Int32(floorf(p.x)) + Int32(x), Int32(floorf(p.y)) + Int32(y)]) } } } }
     let size = 20, c = Terrain.cell
     var out: [Chunk] = []
     var rng = RNG(t.seed + 77)
@@ -345,7 +409,7 @@ func buildTerrain(_ t: Terrain, _ th: Theme, _ dev: MTLDevice, base: V3, sams: [
                     for _ in 0..<3 {
                         var u = rng.f(), v = rng.f(); if u + v > 1 { u = 1 - u; v = 1 - v }
                         let p = a + (d - a) * u + (e - a) * v
-                        if Airbase.keepClear(p.x, p.z) || roads.contains(where: { flatLength(p - $0) < 420 }) { continue }
+                        if Airbase.keepClear(p.x, p.z) || paved.contains([Int32(floorf(p.x / 40)), Int32(floorf(p.z / 40))]) || depots.contains(where: { flatLength(p - $0) < 300 }) { continue }
                         let h = rng.f(13, 24), w = h * 0.3
                         let g = simd_mix(V3(0.14, 0.3, 0.13), th.low * 0.55, V3(repeating: 0.35)) * rng.f(0.8, 1.2)
                         let r = [V3(-w, 0, -w), V3(w, 0, -w), V3(w, 0, w), V3(-w, 0, w)]

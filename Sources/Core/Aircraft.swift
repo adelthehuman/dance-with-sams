@@ -14,6 +14,9 @@ struct Aircraft {
     static let brakeZone: Float = 0.12
     /// Slowest speed that still gives full G, so also where the jet turns fastest (310 kt).
     static let cornerSpeed: Float = 160
+    var kind = Airframe.striker { didSet { stealth = kind.signature; signature = stealth } }
+    var stealth: Float = 1       // the same with the bomb bay shut
+    var signature: Float = 1     // share of the normal range at which radars see it
     var pos = V3(0, 1000, 0)
     var vel = V3(0, 0, -280)
     var rot = Quat(ix: 0, iy: 0, iz: 0, r: 1)
@@ -43,6 +46,8 @@ struct Aircraft {
     var sweep: Float = 0
     static func sweepFor(_ v: Float) -> Float { sstep(165, 310, v) }
     var beta: Float = 0          // sideslip from the rudder
+    /// Turn still to come from being thrown about by a blast: pitch, yaw and roll in radians.
+    var jolt = V3()
     private var stallClock: Float = 0
 
     var fwd: V3 { rot.act(V3(0, 0, -1)) }
@@ -56,9 +61,9 @@ struct Aircraft {
 
     var thrust: Float {
         if fuel <= 0 { return 0 }
-        return engine <= Aircraft.abThreshold
+        return (engine <= Aircraft.abThreshold
             ? 0.4 + max(0, engine - Aircraft.brakeZone) / (Aircraft.abThreshold - Aircraft.brakeZone) * 8.6
-            : 9 + (engine - Aircraft.abThreshold) / (1 - Aircraft.abThreshold) * 6
+            : 9 + (engine - Aircraft.abThreshold) / (1 - Aircraft.abThreshold) * 6)
     }
 
     /// Rolling on the runway: rudder or stick steers, the brake zone of the power slider brakes.
@@ -92,12 +97,12 @@ struct Aircraft {
 
         brake += ((i.throttle < Aircraft.brakeZone ? 1 : 0) - brake) * min(1, dt / 0.25)
 
-        let wantSweep = self.flaps > 0.1 ? 0 : Aircraft.sweepFor(v)
+        let wantSweep = self.flaps > 0.1 || !kind.swings ? 0 : Aircraft.sweepFor(v)
         sweep += clamp(wantSweep - sweep, -0.8 * dt, 0.8 * dt)
 
         let rollAuthority = clamp(v / 180, 0.35, 1) * (stalled ? 0.4 : 1)
         let rock = stalled ? sinf(stallClock * 4.5) * 0.9 : 0
-        rollRate += (clamp(i.roll, -1, 1) * (3.7 - 1.1 * gear) * rollAuthority + rock - rollRate) * min(1, dt / 0.1)
+        rollRate += (clamp(i.roll, -1, 1) * (3.7 - 1.1 * gear) * kind.roll * rollAuthority + rock - rollRate) * min(1, dt / 0.1)
 
         // Neutral stick trims for level flight up to 60 degrees of bank, like a fly-by-wire jet.
         let cosPitch = max(0.05, (1 - f.y * f.y).squareRoot())
@@ -105,9 +110,9 @@ struct Aircraft {
         let trim = cosPitch * (cb > 0.5 ? 1 / cb : (cb > 0 ? lerp(1, 2, cb * 2) : lerp(1, -1, -cb)))
         // Wheels and flaps out: more lift at low speed, but a heavier, draggier, less agile jet.
         let corner = lerp(Aircraft.cornerSpeed, 135, self.flaps)
-        let nMax = Aircraft.maxG * min(1, (v / corner) * (v / corner)) * (stalled ? 0.3 : 1) * (1 - 0.5 * gear)
+        let nMax = kind.maxG * min(1, (v / corner) * (v / corner)) * (stalled ? 0.3 : 1) * (1 - 0.5 * gear)
         let p = clamp(i.pitch, -1, 1)
-        let want = clamp(p >= 0 ? lerp(trim, Aircraft.maxG, p) : lerp(trim, -7, -p), -min(7, nMax), nMax)
+        let want = clamp(p >= 0 ? lerp(trim, kind.maxG, p) : lerp(trim, -7, -p), -min(7, nMax), nMax)
         g += (want - g) * min(1, dt / 0.11)
 
         let pitchRate = (g * gravity - gravity * u.y) / v
@@ -120,10 +125,14 @@ struct Aircraft {
             let axis = cross(f, V3(0, -1, 0)), l = length(axis)
             if l > 0.05 { dq = Quat(angle: 0.8 * dt, axis: axis / l) * dq }
         }
+        if length_squared(jolt) > 1e-6 {
+            let now = jolt * min(1, dt / 0.22); jolt -= now
+            dq = Quat(angle: now.x, axis: r) * Quat(angle: -now.y, axis: u) * Quat(angle: now.z, axis: f) * dq
+        }
         rot = (dq * rot).normalized
 
         // Drag grows with G squared, so hard turns cost energy.
-        let drag = 7.9e-5 * v * v + 1750 * g * g / (v * v) + abs(beta) * 25 + brake * (3 + 2.2e-4 * v * v) + gear * (1.8 + 7e-5 * v * v)
+        let drag = 7.9e-5 * kind.drag * v * v + 1750 * kind.turnDrag * g * g / (v * v) + abs(beta) * 25 + brake * (3 + 2.2e-4 * v * v) + gear * (1.8 + 7e-5 * v * v)
         let thin = clamp(1 - (pos.y - 7000) / 6000, 0, 1)
         let aoa = clamp(0.03 * (g - 1) * (200 / v) * (200 / v), -0.1, 0.3)   // zero at 1 G, so level means level
         let wantDir = normalize(fwd * cosf(aoa) - up * sinf(aoa) - right * sinf(beta))

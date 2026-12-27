@@ -10,7 +10,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private var last = CACurrentMediaTime()
     private var camRot = Quat(ix: 0, iy: 0, iz: 0, r: 1)
     private var deathCam: V3?
-    private var hissing: [Missile?] = Array(repeating: nil, count: AudioEngine.voices)     // each missile keeps its own voice
+    private var hissing: [FlightLog.Track?] = Array(repeating: nil, count: AudioEngine.voices)     // each missile keeps its own voice
     private let thump = UIImpactFeedbackGenerator(style: .heavy)
 
     init(model: GameModel) { self.model = model; super.init(nibName: nil, bundle: nil) }
@@ -96,19 +96,34 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         if GameModel.isMac { overlay.setSharp(model.sharp, zoom: overlay.transform.a) }
         overlay.pressed(model.readExternal(dt))
         guard model.game === game else { return }       // a new mission was loaded just now
-        if model.screen == .playing || model.screen == .menu {
+        if model.screen == .playing || model.screen == .menu || (model.screen == .scores && game.attract) {
             if model.screen == .playing { game.input = model.flightInput() }
             game.update(dt)
             handleEvents(game)
             sound(game)
-            if game.finished && model.screen == .playing { model.finish() }
+            if game.finished && model.screen == .playing { model.flightOver() }
         }
         if model.screen == .replay, let r = model.replay {
-            r.advance(dt)
+            for b in r.advance(dt, ear: overlay.camera.pos) { model.audio.boom(b.level, pitch: b.pitch, far: b.far) }
             let cam = r.camera(Float(v.bounds.width / v.bounds.height))
             overlay.camera = cam
             overlay.setNeedsDisplay()
             renderer.draw(game, cam, firstPerson: false, dither: model.dither, wobble: model.wobble, sharp: model.sharp, replay: (r.log, r.time, 1.2 + r.speed * 0.35), to: v)
+            return
+        }
+        if model.screen == .killcam, let k = model.killCam {
+            let before = k.view.pos
+            for b in k.advance(dt) { model.audio.boom(b.level, pitch: b.pitch, far: b.far) }
+            let e = k.view, s = k.shot
+            // The missile's own roar, from the camera's place.
+            let level = k.launched && !k.struck ? clamp(1.1 - distance(s.pos, e.pos) / 700, 0, 1) * (k.time - k.launch < Missile.boostTime ? 1 : 0.55) : 0
+            model.audio.setHiss(0, level, Acoustics.doppler(source: s.pos, s.vel, listener: e.pos, (e.pos - before) / max(dt, 1e-3)), far: distance(s.pos, e.pos))
+            var cam = Camera(); cam.aspect = Float(v.bounds.width / v.bounds.height)
+            cam.pos = e.pos; cam.rot = Camera.look(e.look); cam.tanY = e.tanY
+            overlay.camera = cam
+            overlay.setNeedsDisplay()
+            renderer.draw(game, cam, firstPerson: false, dither: model.dither, wobble: model.wobble, sharp: model.sharp, to: v)
+            if k.over { model.endKillCam() }
             return
         }
         let fp = model.firstPerson && game.jet.alive && !game.attract
@@ -124,7 +139,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         if g.attract {
             let a = g.time * 0.12
             let off = V3(cosf(a) * 30, 7 + 4 * sinf(a * 0.7), sinf(a) * 30)
-            c.pos = j.pos + off; c.rot = Quat(angle: 0.36, axis: V3(0, 1, 0)) * Camera.look(-off); c.tanY = 0.42   // jet sits right of the menu
+            c.pos = j.pos + off; c.rot = Quat(angle: 0.36, axis: V3(0, 1, 0)) * Camera.look(-off) * Quat(angle: -0.13, axis: V3(1, 0, 0)); c.tanY = 0.46   // jet sits right of the menu and above the jet picker
             return c
         }
         if fp {
@@ -153,7 +168,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             switch e {
             case .bombAway: model.audio.click(); thump.impactOccurred(intensity: 0.7)
             case .noBombs: g.say("NO BOMBS LEFT", 1.5)
-            case .explosion(let v): model.audio.boom(v)
+            case .explosion(let v, let pitch, let far): model.audio.boom(v, pitch: pitch, far: far)
+            case .thunder(let v, let pitch, let far): model.audio.thunder(v, pitch: pitch, far: far)
             case .hit, .crash: thump.impactOccurred()
             case .chaff: model.audio.click(); thump.impactOccurred(intensity: 0.5)
             case .touchdown: model.audio.boom(0.25); thump.impactOccurred()
@@ -166,14 +182,21 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private func sound(_ g: Game) {
         let a = model.audio
         if g.attract || !g.jet.alive { a.silence(); hissing = Array(repeating: nil, count: AudioEngine.voices); return }
+        let gun = g.guns.map { $0.heard(g.jet) }.max { $0.level < $1.level } ?? (0, 1, 0)
+        a.hush = false
+        a.guns = gun.level; if gun.level > 0 { a.gunPitch = gun.pitch; a.gunFar = gun.far }
         a.rain = g.stage.sky == .rain ? 1 : (g.stage.sky == .storm ? 1.7 : 0)
         a.engineLevel = 0.35 + g.jet.engine * 0.65; a.afterburner = g.jet.afterburner ? 1 : 0
-        let near = g.missiles.sorted { distance($0.pos, g.jet.pos) < distance($1.pos, g.jet.pos) }.prefix(AudioEngine.voices)
-        for i in hissing.indices where !near.contains(where: { $0 === hissing[i] }) { hissing[i] = nil }
-        for m in near where !hissing.contains(where: { $0 === m }) { if let i = hissing.firstIndex(where: { $0 == nil }) { hissing[i] = m } }
+        // Each missile, or the sound it left behind, keeps its own voice for as long as it can be heard.
+        let heard = g.log.tracks.filter { $0.lit != nil && g.time - ($0.end ?? g.time) < Acoustics.hissRange / Acoustics.hissSpeed }
+            .compactMap { k in Acoustics.hiss(k, now: g.time, g.jet).map { (track: k, level: $0.level, pitch: $0.pitch, far: $0.far) } }
+            .sorted { $0.level > $1.level }.prefix(AudioEngine.voices)
+        for i in hissing.indices where !heard.contains(where: { $0.track === hissing[i] }) { hissing[i] = nil }
+        for h in heard where !hissing.contains(where: { $0 === h.track }) { if let i = hissing.firstIndex(where: { $0 == nil }) { hissing[i] = h.track } }
         for i in hissing.indices {
-            if let m = hissing[i] { let h = Acoustics.hiss(m, g.jet); a.setHiss(i, h.level, h.pitch) } else { a.setHiss(i, 0, 1) }
+            if let h = heard.first(where: { $0.track === hissing[i] }) { a.setHiss(i, h.level, h.pitch, far: h.far) } else { a.setHiss(i, 0, 1) }
         }
+        a.seeker = g.outcome == nil && (g.strikeCue == .locking || g.strikeCue == .ready) ? max(0.01, g.seeker) : 0
         if g.outcome != nil { a.tone = .none }
         else if g.groundWarning() { a.tone = .pullUp }
         else if !g.inbound.isEmpty { a.tone = .launch }

@@ -34,7 +34,7 @@ final class Renderer {
     private let depthOn, depthRead, depthOff: MTLDepthStencilState
     private let textures: MTLTexture
     private var color: MTLTexture?, depth: MTLTexture?
-    private let jet, wingL, wingR, bomb, missile, samBase, samDead, launcher, dish, shadow, brakePanel, gear, runway, gunBase, gunBarrels: Mesh
+    private let ghost, doorL, doorR, jet, wingL, wingR, bomb, missile, samBase, samDead, launcher, dish, shadow, brakePanel, gear, runway, gunBase, gunBarrels: Mesh
     private var plane: Mesh
     private var chunks: [Chunk] = []
     private var structures: [(Mesh, Mesh)] = []
@@ -76,6 +76,7 @@ final class Renderer {
         }
         depthOn = ds(.lessEqual, true); depthRead = ds(.lessEqual, false); depthOff = ds(.always, false)
         textures = makeTextures(device)
+        ghost = Models.ghost().mesh(device); doorL = Models.bayDoor(-1).mesh(device); doorR = Models.bayDoor(1).mesh(device)
         jet = Models.jet().mesh(device); wingL = Models.wing(-1).mesh(device); wingR = Models.wing(1).mesh(device); bomb = Models.bomb().mesh(device); missile = Models.missile().mesh(device)
         brakePanel = Models.brakePanel().mesh(device)
         samBase = Models.samBase(false).mesh(device); samDead = Models.samBase(true).mesh(device)
@@ -98,10 +99,14 @@ final class Renderer {
         return s.mesh(d)
     }
 
+    private var roads: Mesh?
     func load(_ g: Game) {
         theme = Theme.make(g.stage)
         plane = Renderer.plane(theme.plane, device)
-        chunks = buildTerrain(g.terrain, theme, device, base: g.targetCenter, sams: g.sams.map(\.pos), roads: g.structures.compactMap(\.route?.center))
+        let lanes = g.stage.map == .ocean ? [] : g.structures.filter(\.primary).compactMap(\.route?.lane)
+        chunks = buildTerrain(g.terrain, theme, device, base: g.survival ? V3(1e6, 0, 0) : g.targetCenter, sams: g.sams.map(\.pos), depots: g.structures.compactMap(\.route?.end), lanes: lanes)
+        let paved = buildRoads(g.terrain, theme, lanes)
+        roads = paved.v.isEmpty ? nil : paved.mesh(device)
         structures = g.structures.map { (Models.structure($0).mesh(device), Models.rubble($0).mesh(device)) }
     }
 
@@ -151,7 +156,7 @@ final class Renderer {
         func v4(_ v: V3, _ w: Float) -> SIMD4<Float> { [v.x, v.y, v.z, w] }
         var f = Frame(vp: proj * simd_float4x4(cam.rot.inverse), light: v4(theme.sun, dither ? 1 : 0), fog: v4(theme.fog + (theme.storm ? V3(0.4, 0.44, 0.58) : V3(repeating: 0.35)) * bolt, wobble ? 1 : 0),
                       range: [fogStart, fogEnd, Float(w), Float(h)], right: v4(right, cam.tanY * cam.aspect), up: v4(up, cam.tanY),
-                      fwd: v4(fwd, g.time), zenith: v4(theme.zenith, sharp ? 1 : 0), cam: v4(cam.pos, replay == nil ? g.hitFlash : 0),
+                      fwd: v4(fwd, g.time), zenith: v4(theme.zenith, sharp ? 1 : 0), cam: v4(cam.pos, replay == nil ? (g.flash > 0.02 ? -min(1, g.flash * 1.3) : g.hitFlash) : 0),
                       sky: [theme.cover, theme.stars, theme.glow, (replay == nil ? theme.light : max(theme.light, 0.95)) + bolt * 0.9])
 
         let rp = MTLRenderPassDescriptor()
@@ -176,6 +181,13 @@ final class Renderer {
             e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: m.count)
         }
         func putJet(_ p: V3, _ r: Quat, sweep: Float, scale: Float = 1) {
+            guard g.jet.kind == .striker else {
+                put(ghost, p, r, scale: scale)
+                if g.jet.kind == .ghost && replay == nil {      // doors swing down and out
+                    for (m, s) in [(doorL, Float(-1)), (doorR, 1)] { put(m, p + r.act(V3(s * 0.64, -0.62, 0.4)), r * Quat(angle: s * g.bay * 1.75, axis: V3(0, 0, 1))) }
+                }
+                return
+            }
             put(jet, p, r, scale: scale)
             for (m, s) in [(wingL, Float(-1)), (wingR, 1)] {
                 let hinge = Models.wingPivot * V3(s, 1, 1)
@@ -197,7 +209,12 @@ final class Renderer {
         put(plane, V3((cam.pos.x / snap).rounded() * snap, 0, (cam.pos.z / snap).rounded() * snap), tint: v4(theme.water * streets, 1),
             k: [0.2, 1, theme.plane == .water ? (g.time * 0.02).truncatingRemainder(dividingBy: 1) : 0, 1], scale: replay == nil ? 1 : 5)
 
-        if flatLength(Airbase.center - cam.pos) < fogEnd + 2000 {
+        if let r = roads {       // a decal, like the runway below
+            e.setDepthStencilState(depthRead); e.setDepthBias(-24, slopeScale: -2, clamp: 0)
+            put(r, V3(), k: [0.2, 1, 0, 1])
+            e.setDepthBias(0, slopeScale: 0, clamp: 0); e.setDepthStencilState(depthOn)
+        }
+        if !g.survival && flatLength(Airbase.center - cam.pos) < fogEnd + 2000 {
             // Drawn as a decal: pulled toward the eye so the ground never shows through, and without
             // writing depth, so later layers in the mesh (paint) always land on earlier ones (asphalt).
             e.setDepthStencilState(depthRead); e.setDepthBias(-48, slopeScale: -2, clamp: 0)
@@ -210,9 +227,14 @@ final class Renderer {
                 let lost = r.log.structureLost[i] ?? .infinity
                 up = r.t < lost; at = s.route == nil ? at : g.place(i, at: min(r.t, lost))
             }
+            var tilt: Quat?
+            if s.route != nil {         // facing along the road, nose up or down with the slope
+                let f = V3(sinf(at.yaw), 0, -cosf(at.yaw)) * 8, rise = s.kind == .ship ? 0 : g.terrain.surface(at.pos + f) - g.terrain.surface(at.pos - f)
+                tilt = Quat(angle: -at.yaw, axis: V3(0, 1, 0)) * Quat(angle: atan2f(rise, 16), axis: V3(1, 0, 0))
+            }
             // Vehicles are tiny from the replay's height, so they grow with distance there.
             let big = replay != nil && s.half.z < 12 ? max(1, distance(at.pos, cam.pos) * 0.0016) : 1
-            put(up ? structures[i].0 : structures[i].1, at.pos, s.route == nil ? nil : Quat(angle: -at.yaw, axis: V3(0, 1, 0)), k: [1, theme.storm ? 0.93 : (theme.night ? 0.55 : 1), 0, 1], scale: big)
+            put(up ? structures[i].0 : structures[i].1, at.pos, tilt, k: [1, theme.storm ? 0.93 : (theme.night ? 0.55 : 1), 0, 1], scale: big)
         }
         let y = V3(0, 1, 0), x = V3(1, 0, 0)
         for (i, s) in g.guns.enumerated() where distance(s.pos, cam.pos) < 9000 {
@@ -230,10 +252,10 @@ final class Renderer {
         }
         if let r = replay {
             if let j = r.log.sample(r.t) { putJet(j.pos, j.rot, sweep: Aircraft.sweepFor(j.speed), scale: max(1, distance(j.pos, cam.pos) * 0.0042)) }
-            replaySprites(r, cam, right, up, e)
+            replaySprites(r, cam, right, up, ground: { g.terrain.surface($0) }, e)
         } else {
         for m in g.missiles { put(missile, m.pos, Quat(from: V3(0, 0, -1), to: normalize(m.vel)), scale: 1.4) }
-        for b in g.bombs { put(bomb, b.pos, Quat(from: V3(0, 0, -1), to: normalize(b.vel)), scale: 1.5) }
+        for b in g.bombs { put(b.nuclear ? missile : bomb, b.pos, Quat(from: V3(0, 0, -1), to: normalize(b.vel)), scale: b.nuclear ? 1.6 : 1.5) }
 
         if g.jet.alive {
             if !firstPerson {
@@ -247,7 +269,10 @@ final class Renderer {
                 }
                 // Two pairs in the tunnel between the engines, two under each wing glove; none on the moving wings.
                 let slots: [V3] = [[2.35, -0.35, 1.9], [-2.35, -0.35, 1.9], [2.35, -0.35, -0.6], [-2.35, -0.35, -0.6], [0.42, -0.6, 3.2], [-0.42, -0.6, 3.2], [0.42, -0.6, 0], [-0.42, -0.6, 0]]
-                for k in 0..<g.bombsLeft { put(bomb, g.jet.pos + g.jet.rot.act(slots[k]), g.jet.rot) }
+                if g.jet.kind.hasBay {
+                    if g.bay > 0.1 && g.bombsLeft > 0 { put(g.strikeOn ? missile : bomb, g.jet.pos + g.jet.rot.act([0, -0.5 - g.bay * 0.35, 0.4]), g.jet.rot, scale: g.strikeOn ? 0.75 : 1) }
+                } else if g.strikeOn { if g.bombsLeft > 0 { put(missile, g.jet.pos + g.jet.rot.act([0, -0.95, 1.2]), g.jet.rot, scale: 1.25) } }
+                else { for k in 0..<min(g.bombsLeft, slots.count) { put(bomb, g.jet.pos + g.jet.rot.act(slots[k]), g.jet.rot) } }
             }
             let ground = g.terrain.surface(g.jet.pos), agl = g.jet.pos.y - ground
             if agl < 600 && !g.attract {
@@ -263,6 +288,34 @@ final class Renderer {
         return f
     }
 
+    private func v4s1(_ x: Float) -> SIMD4<Float> { [x, x, x, x] }
+
+    /// The cloud, worked out from its age alone: a fireball that climbs, a rolling cap and the stem under it.
+    private func mushroom(_ s: Shock, _ now: Float, _ cam: Camera, _ smoke: inout [(Float, V3, Float, SIMD4<Float>)], _ fire: inout [(V3, Float, SIMD4<Float>, Tex)]) {
+        let t = now - s.born, fade = clamp(1 - (t - 70) / 40, 0, 1)
+        guard fade > 0 else { return }
+        let rise = 1 - expf(-t / 11), top = 160 + 1900 * rise, cap = 260 + 620 * rise, heat = expf(-t / 5)
+        var r = RNG(4711)
+        func add(_ o: V3, _ size: Float, _ hot: Float) {
+            let p = s.pos + o, glow = clamp(hot * heat * 1.6, 0, 1), shade = 0.5 + 0.25 * clamp(o.y / max(top, 1), 0, 1) + r.f(-0.06, 0.06)
+            smoke.append((distance(p, cam.pos), p, size, SIMD4(simd_mix(V3(shade, shade * 0.93, shade * 0.86), V3(1, 0.55, 0.2), V3(repeating: glow)), 0.9 * fade)))
+            if glow > 0.04 { fire.append((p, size * 1.05, [1, 0.62, 0.28, glow * 0.75], .fire)) }
+        }
+        for k in 0..<46 {               // cap: puffs rolling outward and under
+            let a = r.f(0, 2 * .pi), roll = r.f(0, 2 * .pi) + t * 0.35, ring = cap * 0.62
+            let out = ring * (k < 14 ? r.f(0, 0.7) : 1) + cosf(roll) * cap * 0.3
+            add(V3(cosf(a) * out, top + sinf(roll) * cap * 0.3 + (k < 14 ? cap * 0.2 : 0), sinf(a) * out), cap * r.f(0.3, 0.44), 1)
+        }
+        for k in 0..<22 {               // stem
+            let f = Float(k) / 22, a = r.f(0, 2 * .pi), w = cap * (0.16 + 0.12 * powf(1 - f, 3))
+            add(V3(cosf(a) * w * 0.5, top * f, sinf(a) * w * 0.5), w * r.f(1, 1.4), 0.7)
+        }
+        for _ in 0..<20 {               // dust boiling up around the foot
+            let a = r.f(0, 2 * .pi), d = (300 + 900 * rise) * r.f(0.4, 1)
+            add(V3(cosf(a) * d, 60 + 40 * rise, sinf(a) * d), 170 + 130 * rise, 0.4)
+        }
+        if t < 6 { fire.append((s.pos + V3(0, top * 0.7, 0), 1500 * expf(-t / 1.6), [1, 0.9, 0.7, 1], .fire)) }
+    }
     private func v4s(_ x: Float) -> SIMD4<Float> { [x, x, x, 1] }
 
     /// Rain streaks in a box that wraps around the camera, slanted by the jet's own speed.
@@ -284,7 +337,7 @@ final class Renderer {
     }
 
     /// Flight paths, weapon tracks and explosions up to time `t`, for the replay map.
-    private func replaySprites(_ r: (log: FlightLog, t: Float, linger: Float), _ cam: Camera, _ right: V3, _ up: V3, _ e: MTLRenderCommandEncoder) {
+    private func replaySprites(_ r: (log: FlightLog, t: Float, linger: Float), _ cam: Camera, _ right: V3, _ up: V3, ground: (V3) -> Float, _ e: MTLRenderCommandEncoder) {
         let buf = spriteBuffers[frameIndex], out = buf.contents().bindMemory(to: Vertex.self, capacity: Renderer.maxSprites * 6)
         var n = 0
         let z = V3(0, 1, 0), o = SIMD2<Float>()
@@ -300,6 +353,27 @@ final class Renderer {
                 let u = s / l
                 four(a - u * length(a) * width, a + u * length(a) * width, b + u * length(b) * width, b - u * length(b) * width, c)
             }
+        }
+        // Nuclear blast: a see-through ball, brightest at its rim, growing to the edge of the deadly zone.
+        if let b = r.log.fireball(r.t, linger: r.linger) {
+            let c = b.pos - cam.pos, rows = 20, cols = 48, left = 1 - b.fade
+            func ball(_ i: Int, _ k: Int) -> (V3, SIMD4<Float>) {
+                let a = Float(i) / Float(rows) * .pi, h = Float(k % cols) / Float(cols) * 2 * .pi
+                let u = V3(sinf(a) * cosf(h), cosf(a), sinf(a) * sinf(h)), p = c + u * b.radius
+                let rim = 1 - abs(dot(u, p / max(length(p), 1)))
+                return (p, [1, 0.62 + 0.3 * rim, 0.3 + 0.45 * rim, (0.13 + 0.5 * rim * rim * rim) * left])
+            }
+            for i in 0..<rows { for k in 0..<cols where n + 6 <= Renderer.maxSprites * 6 {
+                let q = [ball(i, k), ball(i, k + 1), ball(i + 1, k + 1), ball(i + 1, k)]
+                for j in [0, 1, 2, 0, 2, 3] { out[n] = Vertex(q[j].0, z, o, q[j].1, .plain); n += 1 }
+            } }
+            // Where it meets the ground.
+            let ring = (0...96).map { k -> V3 in
+                let h = Float(k) / 96 * 2 * .pi, d = b.radius
+                let x = b.pos.x + cosf(h) * d, w = b.pos.z + sinf(h) * d
+                return V3(x, ground(V3(x, 0, w)) + 40, w)
+            }
+            ribbon(ring, 0.0022, [1, 0.95, 0.8, 0.9 * left])
         }
         // Jet: a bright line with a faint curtain down to sea level, so height reads from any angle.
         let last = min(Int(r.t / FlightLog.jetStep), r.log.jet.count - 1)
@@ -328,6 +402,12 @@ final class Renderer {
             let q = b.pos - cam.pos, f = (r.t - b.t) / r.linger, big: Float = b.size > 20 ? 0.03 : (b.size > 8 ? 0.013 : 0.007)
             let s = max(b.size, length(q) * big) * (0.5 + f), a = right * s, u = up * s
             four(q - a + u, q + a + u, q + a - u, q - a - u, [1, 0.75, 0.4, 1 - f], .fire, [[0, 0], [1, 0], [1, 1], [0, 1]])
+        }
+        for s in r.log.gunfire(r.t) where n + 6 <= Renderer.maxSprites * 6 && s.pos.y > ground(s.pos) {      // longer streaks when it plays faster
+            let q = s.pos - cam.pos, back = q - s.vel * min(s.age, 0.045 * r.linger), side = cross(back - q, q), l = length(side)
+            guard l > 1e-3 else { continue }
+            let w = side / l * 0.0011
+            four(q - w * length(q), q + w * length(q), back + w * length(back), back - w * length(back), s.orange ? [1, 0.55, 0.12, 1] : [1, 0.9, 0.35, 1])
         }
         guard n > 0 else { return }
         var d = DrawK(m: matrix_identity_float4x4, tint: [1, 1, 1, 1], k: [0, 0, 0, 0])
@@ -360,15 +440,18 @@ final class Renderer {
             let s = max(2.4, distance(m.pos, cam.pos) * 0.007) * flick
             fire.append((m.pos - normalize(m.vel) * 4.5, s, [1, 0.8, 0.45, 1], .fire))
         }
+        for b in g.bombs where b.nuclear && b.age > 0.45 {
+            fire.append((b.pos - normalize(b.vel) * 5.5, max(3.4, distance(b.pos, cam.pos) * 0.009) * flick, [1, 0.85, 0.55, 1], .fire))
+        }
         if g.jet.alive && !fp {
-            let ab = g.jet.afterburner, back = -g.jet.fwd, tail = g.jet.pos + back * 8.1
+            let ab = g.jet.afterburner, back = -g.jet.fwd, kind = g.jet.kind, tail = g.jet.pos + back * (kind == .ghost ? 8.5 : 8.1)
             for s in [Float(-1), 1] {
-                let noz = tail + g.jet.right * (s * 1.45) - g.jet.up * 0.16
+                let noz = tail + g.jet.right * (s * (kind == .ghost ? 0.75 : 1.45)) + g.jet.up * (kind == .ghost ? 0.04 : -0.16)
                 if ab { for k in 0..<5 { fire.append((noz + back * Float(k) * 0.95, (0.68 - Float(k) * 0.1) * flick, [1, 0.62, 0.35, 1], .fire)) } }
                 else { fire.append((noz, 0.4, [1, 0.35, 0.15, 0.3 + g.jet.engine * 0.6], .fire)) }
             }
         }
-        // AA tracers: thin bright lines, never thinner than about a pixel.
+        // Gun tracers: thin bright lines, never thinner than about a pixel.
         for t in g.rounds {
             let q = t.pos - cam.pos, back = q - t.vel * min(t.age, 0.05)
             let side = cross(back - q, q), l = length(side)
@@ -393,7 +476,7 @@ final class Renderer {
         }
         // Runway edge lights, plus green lights leading in at both ends.
         let toBase = flatLength(Airbase.center - cam.pos)
-        if toBase < min(9000, theme.fogEnd) {
+        if !g.survival && toBase < min(9000, theme.fogEnd) {
             func lamp(_ x: Float, _ z: Float, _ c: SIMD4<Float>) {
                 let p = Airbase.center + V3(x, 1.4, z)
                 fire.append((p, max(0.5, distance(p, cam.pos) * 0.0016), c, .plain))
@@ -401,6 +484,7 @@ final class Renderer {
             for k in 0...20 { for s in [Float(-1), 1] { lamp(s * (Airbase.runwayHalfWidth + 3), -Airbase.halfLength + Float(k) * 140, [1, 0.8, 0.4, 0.9]) } }
             for e in [Float(-1), 1] { for k in 0..<5 { lamp(Float(k - 2) * 12, e * (Airbase.halfLength + 6), [0.3, 1, 0.45, 0.95]) } }
         }
+        for s in g.shocks where s.nuclear { mushroom(s, g.time, cam, &smoke, &fire) }
         smoke.sort { $0.0 > $1.0 }
         let buf = spriteBuffers[frameIndex]
         let out = buf.contents().bindMemory(to: Vertex.self, capacity: Renderer.maxSprites * 6)
@@ -410,6 +494,31 @@ final class Renderer {
             let q = p - cam.pos, a = r * s, b = u * s, z = V3(0, 1, 0)
             let v = [Vertex(q - a + b, z, [0, 0], c, t), Vertex(q + a + b, z, [1, 0], c, t), Vertex(q + a - b, z, [1, 1], c, t), Vertex(q - a - b, z, [0, 1], c, t)]
             for i in [0, 1, 2, 0, 2, 3] { out[n] = v[i]; n += 1 }
+        }
+        // Shockwaves: dust racing outward over the ground, under a low wall of it.
+        for s in g.shocks where g.time - s.born < s.life {
+            let age = (g.time - s.born) / s.life, R = s.radius(g.time), fade = powf(1 - age, s.nuclear ? 0.5 : 1.2)
+            let parts = s.nuclear ? 96 : 40, wide = s.nuclear ? min(R * 0.35, 900) : max(6, R * 0.4), wall: Float = s.nuclear ? 190 : 9
+            let dust = SIMD4<Float>(0.93, 0.88, 0.78, (s.nuclear ? 0.95 : 0.85) * fade), none = SIMD4<Float>(dust.x, dust.y, dust.z, 0)
+            func at(_ k: Int, _ r: Float, _ up: Float) -> V3 {
+                let a = Float(k % parts) / Float(parts) * 2 * .pi, x = s.pos.x + cosf(a) * r, z = s.pos.z + sinf(a) * r
+                return V3(x, g.terrain.surface(x, z) + 1.5 + up, z) - cam.pos
+            }
+            func strip(_ r0: Float, _ u0: Float, _ c0: SIMD4<Float>, _ r1: Float, _ u1: Float, _ c1: SIMD4<Float>) {
+                let z = V3(0, 1, 0), o = SIMD2<Float>()
+                var a = at(0, r0, u0), b = at(0, r1, u1)
+                for k in 1...parts where n + 6 <= Renderer.maxSprites * 6 {
+                    let c = at(k, r0, u0), d = at(k, r1, u1)
+                    let v = [Vertex(a, z, o, c0, .plain), Vertex(b, z, o, c1, .plain), Vertex(d, z, o, c1, .plain), Vertex(c, z, o, c0, .plain)]
+                    for i in [0, 1, 2, 0, 2, 3] { out[n] = v[i]; n += 1 }
+                    a = c; b = d
+                }
+            }
+            for k in 0..<3 {
+                let f = Float(k) / 3, h = Float(k + 1) / 3
+                strip(R - wide * (1 - f), 0, simd_mix(none, dust, v4s1(f)), R - wide * (1 - h), 0, simd_mix(none, dust, v4s1(h)))
+            }
+            strip(R, 0, dust, R + wall * 0.3, wall, none)
         }
         // Contrails: one continuous camera-facing ribbon per missile.
         for t in g.trails {

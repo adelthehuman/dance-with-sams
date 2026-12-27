@@ -12,6 +12,8 @@ enum ControlStyle: Equatable {
     var rudder: (String, String) { [("", ""), ("LEFT", "RIGHT"), ("LB", "RB"), ("L1", "R1"), ("L", "R")][index] }
     var power: String { ["", "UP / DOWN", "LT / RT", "L2 / R2", "ZL / ZR"][index] }
     var steer: String { self == .keyboard ? "WASD" : "LEFT STICK" }
+    var move: String { self == .keyboard ? "ARROWS" : "D-PAD / STICK" }
+    var isPad: Bool { self != .touch && self != .keyboard }
     var go: String { self == .keyboard ? "RETURN" : chaff }
     var back: String { self == .keyboard ? "ESC" : bomb }
     var pause: String { self == .keyboard ? "ESC" : "MENU" }
@@ -29,12 +31,18 @@ final class ExternalInput {
     /// Buttons by where they sit on the controller, so every brand feels the same under the thumb.
     struct Buttons: Equatable {
         var bottom = false, right = false, left = false, top = false, menu = false, padLeft = false, padRight = false, padUp = false, padDown = false
+        mutating func add(_ b: Buttons) {
+            bottom = bottom || b.bottom; right = right || b.right; left = left || b.left; top = top || b.top; menu = menu || b.menu
+            padLeft = padLeft || b.padLeft; padRight = padRight || b.padRight; padUp = padUp || b.padUp; padDown = padDown || b.padDown
+        }
     }
     struct Frame {
         var style = ControlStyle.touch
         var stick = SIMD2<Float>(), rudder: Float = 0, power: Float = 0      // stick: x right, y toward the player
         var pressed = Buttons()                                             // went down this frame
         var go = false, back = false
+        var typed: [Character] = []                                         // letters, only while `typing`
+        var menu = SIMD2<Float>()                                           // held direction for menus: x right, y down
     }
     private(set) var style = ExternalInput.home
     private var keys = KeyStick()
@@ -42,6 +50,11 @@ final class ExternalInput {
 
     private var tapped = Set<Int>()             // keys that went down since the last frame, even if already up again
     private weak var heard: GCKeyboardInput?
+    // The same for a controller: anything touched between two frames counts, however briefly.
+    private weak var heardPad: GCExtendedGamepad?
+    private var quick = Buttons(), quickAim = SIMD2<Float>()
+    var typing = false          // entering initials: letter keys are letters, not controls
+    private var oldLetters = Set<Int>()
     func tap(_ code: Int) { tapped.insert(code) }
 
     func reset() { keys.centre() }
@@ -51,17 +64,25 @@ final class ExternalInput {
     func read(_ dt: Float) -> Frame {
         var f = Frame()
         var pad = Buttons(), key = Buttons(), go = false
-        var padStick = SIMD2<Float>(), padRudder: Float = 0, padPower: Float = 0, keyRudder: Float = 0, keyPower: Float = 0, keysUsed = false
+        var padStick = SIMD2<Float>(), padRudder: Float = 0, padPower: Float = 0, keyRudder: Float = 0, keyPower: Float = 0, keysUsed = false, aim = SIMD2<Float>()
 
-        if let c = GCController.current ?? GCController.controllers().first, let g = c.extendedGamepad {
+        if let c = ([GCController.current].compactMap { $0 } + GCController.controllers()).first(where: { $0.extendedGamepad != nil }), let g = c.extendedGamepad {
             let kind = ExternalInput.kind(c)
-            let nintendo = kind == .nintendo        // Apple reports these by label, and Nintendo swaps A/B and X/Y
-            pad.bottom = (nintendo ? g.buttonB : g.buttonA).isPressed
-            pad.right = (nintendo ? g.buttonA : g.buttonB).isPressed
-            pad.left = (nintendo ? g.buttonY : g.buttonX).isPressed
-            pad.top = (nintendo ? g.buttonX : g.buttonY).isPressed
-            pad.menu = g.buttonMenu.isPressed
-            pad.padLeft = g.dpad.left.isPressed; pad.padRight = g.dpad.right.isPressed; pad.padUp = g.dpad.up.isPressed; pad.padDown = g.dpad.down.isPressed
+            if g !== heardPad {
+                heardPad = g
+                c.handlerQueue = .main
+                g.valueChangedHandler = { [weak self] g, _ in
+                    guard let self = self else { return }
+                    self.quick.add(ExternalInput.buttons(g, kind))
+                    let a = ExternalInput.aim(g)
+                    if length(a) > length(self.quickAim) { self.quickAim = a }
+                }
+            }
+            pad = ExternalInput.buttons(g, kind)
+            aim = ExternalInput.aim(g)
+            pad.add(quick)
+            if length(quickAim) > length(aim) { aim = quickAim }
+            quick = Buttons(); quickAim = .zero
             padStick = ExternalInput.deadZone(SIMD2(g.leftThumbstick.xAxis.value, -g.leftThumbstick.yAxis.value))
             padRudder = (g.rightShoulder.isPressed ? 1 : 0) - (g.leftShoulder.isPressed ? 1 : 0)
             padPower = g.rightTrigger.value - g.leftTrigger.value
@@ -79,20 +100,26 @@ final class ExternalInput {
         if k != nil || !tapped.isEmpty {
             func on(_ c: GCKeyCode...) -> Bool { c.contains { tapped.contains($0.rawValue) || k?.button(forKeyCode: $0)?.isPressed ?? false } }
             if !on(.leftGUI, .rightGUI) {           // leave Command shortcuts to the system
-                let wx: Float = (on(.keyD) ? 1 : 0) - (on(.keyA) ? 1 : 0), wy: Float = (on(.keyS) ? 1 : 0) - (on(.keyW) ? 1 : 0)
+                // Letter codes run from A to Z in both key APIs.
+                let held = Set((GCKeyCode.keyA.rawValue...GCKeyCode.keyZ.rawValue).filter { on(GCKeyCode(rawValue: $0)) })
+                if typing { f.typed = held.subtracting(oldLetters).sorted().compactMap { UnicodeScalar(65 + $0 - GCKeyCode.keyA.rawValue).map(Character.init) } }
+                oldLetters = held
+                let wx: Float = typing ? 0 : (on(.keyD) ? 1 : 0) - (on(.keyA) ? 1 : 0), wy: Float = typing ? 0 : (on(.keyS) ? 1 : 0) - (on(.keyW) ? 1 : 0)
                 keys.step(dt, x: wx, y: wy)
                 keyRudder = (on(.rightArrow) ? 1 : 0) - (on(.leftArrow) ? 1 : 0)
                 keyPower = (on(.upArrow) ? 1 : 0) - (on(.downArrow) ? 1 : 0)
-                key.right = on(.spacebar); key.bottom = on(.leftShift, .rightShift); key.left = on(.keyM); key.top = on(.keyC)
-                key.menu = on(.escape, .keyP); key.padLeft = on(.leftArrow); key.padRight = on(.rightArrow); key.padUp = on(.upArrow); key.padDown = on(.downArrow)
+                aim += SIMD2(wx + keyRudder, wy - keyPower)
+                key.right = on(.spacebar); key.bottom = on(.leftShift, .rightShift); key.left = !typing && on(.keyM); key.top = !typing && on(.keyC)
+                key.menu = typing ? on(.escape, .deleteOrBackspace) : on(.escape, .keyP); key.padLeft = on(.leftArrow); key.padRight = on(.rightArrow); key.padUp = on(.upArrow); key.padDown = on(.downArrow)
                 go = on(.returnOrEnter, .keypadEnter)
-                keysUsed = wx != 0 || wy != 0 || keyRudder != 0 || keyPower != 0 || go || key != Buttons()
+                keysUsed = wx != 0 || wy != 0 || keyRudder != 0 || keyPower != 0 || go || !f.typed.isEmpty || key != Buttons()
             } else { keys.centre() }
         } else { keys.centre() }
         tapped.removeAll()
         if keysUsed { style = .keyboard }
 
         f.style = style
+        f.menu = simd_clamp(aim, SIMD2(repeating: -1), SIMD2(repeating: 1))
         // Both can be in use at once, so neither silences the other.
         f.stick = simd_clamp(padStick + SIMD2(keys.x, keys.y), SIMD2(repeating: -1), SIMD2(repeating: 1))
         f.rudder = clamp(padRudder + keyRudder, -1, 1)
@@ -103,6 +130,17 @@ final class ExternalInput {
         f.back = (key.menu && !oldKeys.menu) || (pad.right && !oldPad.right)
         oldPad = pad; oldKeys = key; oldGo = go
         return f
+    }
+
+    private static func buttons(_ g: GCExtendedGamepad, _ kind: ControlStyle) -> Buttons {
+        let n = kind == .nintendo        // Apple reports these by label, and Nintendo swaps A/B and X/Y
+        return Buttons(bottom: (n ? g.buttonB : g.buttonA).isPressed, right: (n ? g.buttonA : g.buttonB).isPressed,
+                       left: (n ? g.buttonY : g.buttonX).isPressed, top: (n ? g.buttonX : g.buttonY).isPressed, menu: g.buttonMenu.isPressed,
+                       padLeft: g.dpad.left.isPressed, padRight: g.dpad.right.isPressed, padUp: g.dpad.up.isPressed, padDown: g.dpad.down.isPressed)
+    }
+    /// Menu direction from the left stick and the d-pad together.
+    private static func aim(_ g: GCExtendedGamepad) -> SIMD2<Float> {
+        deadZone(SIMD2(g.leftThumbstick.xAxis.value, -g.leftThumbstick.yAxis.value)) + SIMD2(g.dpad.xAxis.value, -g.dpad.yAxis.value)
     }
 
     private static func kind(_ c: GCController) -> ControlStyle {

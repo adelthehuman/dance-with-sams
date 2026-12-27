@@ -104,7 +104,8 @@ fragment float4 postF(SOut i [[stage_in]], constant Frame& f [[buffer(1)]], text
     float2 size = float2(t.get_width(), t.get_height());
     uint2 p = uint2(clamp((float2(i.ndc.x, -i.ndc.y) * 0.5 + 0.5) * size, float2(0), size - 1));
     float3 c = t.read(p).rgb;
-    c = mix(c, float3(0.9, 0.12, 0.05), f.cam.w * 0.55);
+    c = mix(c, float3(0.9, 0.12, 0.05), max(f.cam.w, 0.0) * 0.55);
+    c = mix(c, float3(1.0, 0.98, 0.93), max(-f.cam.w, 0.0));     // the big one lights up everything
     // The PS1 GPU added a 4x4 ordered pattern before truncating each channel to 5 bits.
     if (f.light.w > 0.5) {
         float d = (bayer[(p.y & 3) * 4 + (p.x & 3)] + 0.5) / 16.0 - 0.5;

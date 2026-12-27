@@ -20,8 +20,8 @@ targets:
       path: Info.plist
       properties:
         CFBundleDisplayName: Dance with SAMs
-        CFBundleShortVersionString: "1.4"
-        CFBundleVersion: "6"
+        CFBundleShortVersionString: "1.5"
+        CFBundleVersion: "24"
         UIRequiresFullScreen: true
         GCSupportsControllerUserInteraction: true
         LSApplicationCategoryType: public.app-category.action-games

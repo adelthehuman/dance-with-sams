@@ -12,6 +12,10 @@ enum Difficulty: Int, CaseIterable {
     func extraSites(_ sortie: Int) -> Int { [0, 0, 1, sortie < 5 ? 1 : 2][rawValue] }
     /// Sites that wake up on the way out once the targets are gone.
     func egressSites(_ sortie: Int) -> Int { (sortie < 4 ? 2 : (sortie < 9 ? 3 : 4)) + [-1, 0, 1, sortie < 4 ? 1 : 2][rawValue] }
+    /// Multiplies the time before moving targets arrive.
+    var deadline: Float { [1.3, 1, 0.93, 0.87][rawValue] }
+    /// Chaff carried, and loaded again at base.
+    var chaff: Int { [6, 5, 4, 3][rawValue] }
     var ratingBonus: Float { [0, 0, 5, 10][rawValue] }
     var scoreFactor: Float { [0.75, 1, 1.5, 2][rawValue] }
 }

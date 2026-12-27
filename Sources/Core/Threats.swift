@@ -1,6 +1,6 @@
 import simd
 
-/// Semi-active radar homing battery. It must keep the jet illuminated for its missiles to guide.
+/// Radar battery. It must keep the jet illuminated until its missile is close enough to home in by itself.
 final class SAMSite {
     enum State { case search, track, guide, dead }
     static let detectRange: Float = 10000
@@ -15,6 +15,7 @@ final class SAMSite {
     var lost: Float = 9          // seconds since last contact
     var notch: Float = 0
     var los = false
+    private(set) var inReach = false      // could be seen and shot at, were it an ordinary jet
     var losTimer: Float
     var rounds = 3
     var spares = 0               // full reloads left; a battery can be run dry
@@ -23,6 +24,8 @@ final class SAMSite {
     let lockTime: Float
     /// Guards the way out: radar off and unseen until the last target is destroyed.
     let ambush: Bool
+    /// One of the ring around the hidden target of the last missions.
+    let shield: Bool
     var awake: Bool
 
     var alive: Bool { state != .dead }
@@ -30,8 +33,8 @@ final class SAMSite {
     /// A short dropout is bridged by the tracker; a longer one leaves missiles without guidance.
     var illuminating: Bool { alive && seen > 0 && lost < 1.0 }
 
-    init(pos: V3, yaw: Float, lockTime: Float, ambush: Bool = false) {
-        self.ambush = ambush; awake = !ambush
+    init(pos: V3, yaw: Float, lockTime: Float, ambush: Bool = false, shield: Bool = false) {
+        self.ambush = ambush; self.shield = shield; awake = !ambush
         self.pos = pos; radarYaw = yaw; self.lockTime = lockTime; losTimer = abs(yaw) * 0.03
     }
 
@@ -46,9 +49,12 @@ final class SAMSite {
 
         // Ground clutter: low jets are seen later, and a low jet flying side-on hides in the Doppler notch.
         let agl = jet.pos.y - terrain.surface(jet.pos)
-        let detect = SAMSite.detectRange * lerp(0.5, 1, sstep(40, 250, agl))
+        let normal = SAMSite.detectRange * lerp(0.5, 1, sstep(40, 250, agl))
+        // A stealthy jet is only seen up close. Once a missile is on its way the radar stays on it.
+        let detect = normal * (state == .guide ? 1 : jet.signature), hidden = range > normal * jet.stealth
         if abs(dot(jet.vel, dir)) < 32 && dir.y < 0.1 { notch += dt } else { notch = 0 }
 
+        inReach = jet.alive && los && range < normal && notch < 0.8 && range > SAMSite.minRange && range < SAMSite.launchRange
         if jet.alive && los && range < detect && notch < 0.8 { seen += dt; lost = 0 }
         else { lost += dt; if lost > 1.0 { seen = 0 } }
 
@@ -61,9 +67,15 @@ final class SAMSite {
             elevation += (clamp(asinf(dir.y), 0.3, 1.2) - elevation) * dt * 2
         } else { state = .search; radarYaw += dt * 1.6 }
 
-        return state != .search && seen > lockTime && lost == 0 && cooldown <= 0 && rounds > 0
+        // Seen only through the open bomb bay: `Game.stepBay` decides that by chance.
+        return state != .search && seen > lockTime && lost == 0 && !hidden && cooldown <= 0 && rounds > 0
             && range > SAMSite.minRange && range < SAMSite.launchRange
     }
+}
+
+extension SAMSite {
+    /// A shot from the hip: the radar is on the jet from this moment.
+    func snap() { seen = max(seen, 1); lost = 0; state = .track }
 }
 
 /// A cloud of chaff: it stops almost dead in the air and hangs there for a few seconds.
@@ -85,18 +97,21 @@ final class Trail {
 /// the jet is going to be. Motor burns out, then it coasts and can pull less and less G.
 final class Missile {
     static let boostTime: Float = 3.6
-    static let boostAccel: Float = 270
+    static let boostAccel: Float = 290
     static let maxG: Float = 60
     /// Fins only push as hard as the air they bite: turning ability grows with speed squared and fades with height.
-    static let grip: Float = 0.8e-3, turnDrag: Float = 380
+    static let grip: Float = 0.55e-3, turnDrag: Float = 380
     static let navConstant: Float = 2.6      // calm enough not to chase every twist of a corkscrew
     static let finLag: Float = 0.12
     static let fuzeRadius: Float = 12
+    /// Inside this distance (1.5 nautical miles) its own radar takes over, and hiding from the site no longer helps.
+    static let homingRange: Float = 2780
 
     var pos: V3
     var vel: V3
     var age: Float = 0
     var guiding = true
+    private(set) var homing = false
     var lostFor: Float = 0
     var done = false
     var passed = false
@@ -105,6 +120,8 @@ final class Missile {
     var distracted: Float = 0    // seconds until it sees through chaff released too early
     var fooled: Bool { decoy != nil && distracted <= 0 }
     let trail = Trail()
+    var path: [FlightFrame] = []            // for the kill cam: finer than the replay track
+    var fired = (yaw: Float(0), elevation: Float(0), rounds: 0)       // how its launcher stood
     var track: FlightLog.Track?
     unowned let site: SAMSite
     private var accel = V3()
@@ -117,7 +134,7 @@ final class Missile {
     /// Independent copy, so a test pilot can try manoeuvres against it without touching the real one.
     func copy() -> Missile {
         let m = Missile(site: site, aim: pos + vel)
-        m.pos = pos; m.vel = vel; m.age = age; m.guiding = guiding; m.lostFor = lostFor; m.passed = passed; m.accel = accel; m.decoy = decoy; m.distracted = distracted
+        m.pos = pos; m.vel = vel; m.age = age; m.guiding = guiding; m.homing = homing; m.lostFor = lostFor; m.passed = passed; m.accel = accel; m.decoy = decoy; m.distracted = distracted
         return m
     }
     init(site: SAMSite, aim: V3) {
@@ -149,7 +166,8 @@ final class Missile {
         let closing = -dot(r, rv) / range
 
         if guiding {
-            if !site.illuminating || (age > 1.2 && dot(r / range, dir) < 0.42) { guiding = false }
+            if distance(jet.pos, pos) < Missile.homingRange && dot(r / range, dir) > 0.42 && (site.illuminating || homing) { homing = true }
+            if !(homing || site.illuminating) || (age > 1.2 && dot(r / range, dir) < 0.42) { guiding = false }
         }
         if !guiding { lostFor += dt }
 
@@ -166,7 +184,7 @@ final class Missile {
         accel += (cmd - accel) * min(1, dt / Missile.finLag)    // airframe and autopilot lag
 
         let lat2 = length_squared(accel)
-        var axial = -6.5e-5 * v * v - Missile.turnDrag * lat2 / max(v * v, 1e4)
+        var axial = -4e-5 * v * v - Missile.turnDrag * lat2 / max(v * v, 1e4)
         if burning { axial += Missile.boostAccel }
         vel += (accel + dir * axial + V3(0, -gravity, 0)) * dt
         pos += vel * dt

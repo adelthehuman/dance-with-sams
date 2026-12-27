@@ -35,7 +35,7 @@ enum Trophy: String, CaseIterable {
 
 extension Game {
     /// Seconds a clean run should take, including a stop at base on the longer missions.
-    var parTime: Float { 115 + 85 * Float(stage.targets) }
+    var parTime: Float { 115 + 85 * Float(targetCount) }
 
     /// 0 to 100. Damage and slowness cost points; dodging missiles and killing sites earn some back.
     var rating: Int {
@@ -56,7 +56,7 @@ extension Game {
         if damageTaken == 0 { t.append(.untouched) }
         if evaded >= 12 { t.append(.dancer) }
         if !sams.isEmpty && !sams.contains(where: { $0.alive && !$0.ambush }) { t.append(.weasel) }
-        if stage.targets >= 2 && bombsDropped <= stage.targets { t.append(.bullseye) }
+        if stage.targets >= 2 && bombsDropped <= targetCount { t.append(.bullseye) }
         if time < parTime * 0.6 { t.append(.quick) }
         if sortie >= 9 && landings == 0 { t.append(.longHaul) }
         return t
