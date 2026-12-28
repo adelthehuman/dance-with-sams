@@ -54,7 +54,7 @@ class GlesRenderer {
 public:
     static constexpr int kLines = 240;
     static constexpr int kSharpLines = 1440;
-    static constexpr int kMaxSprites = 12000;
+    static constexpr int kMaxSprites = 16000;
 
     bool init();
     void destroy();
@@ -79,7 +79,6 @@ private:
     GLuint spriteVao_ = 0, spriteVbo_ = 0;
     std::vector<Vertex> spriteScratch_;
 
-    // Uniform locations
     struct WorldLocs {
         GLint vp, light, fog, range, zenith, cam, sky, m, tint, k, texPoint, texFine;
     } wLoc_{};
@@ -90,8 +89,9 @@ private:
         GLint light, cam, postTex;
     } pLoc_{};
 
+    GlMesh ghost_, doorL_, doorR_;
     GlMesh jet_, wingL_, wingR_, bomb_, missile_, samBase_, samDead_, launcher_, dish_;
-    GlMesh shadow_, brakePanel_, gear_, runway_, gunBase_, gunBarrels_, plane_;
+    GlMesh shadow_, brakePanel_, gear_, runway_, roads_, gunBase_, gunBarrels_, plane_;
     std::vector<GlChunk> chunks_;
     std::vector<std::pair<GlMesh, GlMesh>> structures_;
     Theme theme_;
@@ -103,10 +103,10 @@ private:
 
     void put(const GlMesh& m, const V3& p, const Camera& cam, const std::optional<Quat>& r = std::nullopt,
              const V4& tint = {1, 1, 1, 1}, const V4& k = {1, 1, 0, 1}, float scale = 1.0f);
-    void putJet(const V3& p, const Quat& r, float sweep, const Camera& cam, float scale = 1.0f);
+    void putJet(const Game& g, const V3& p, const Quat& r, float sweep, const Camera& cam, bool isReplay, float scale = 1.0f);
     void drawSprites(const Game& g, const Camera& cam, const V3& right, const V3& up, bool fp);
     void drawRain(const Camera& cam, const Game& g);
-    void drawReplaySprites(const ReplayView& r, const Camera& cam, const V3& right, const V3& up);
+    void drawReplaySprites(const ReplayView& r, const Game& g, const Camera& cam, const V3& right, const V3& up);
 };
 
 } // namespace dws

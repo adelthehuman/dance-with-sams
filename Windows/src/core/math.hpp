@@ -1,5 +1,12 @@
 #pragma once
 
+#ifdef near
+#undef near
+#endif
+#ifdef far
+#undef far
+#endif
+
 #include <cmath>
 #include <cstdint>
 #include <algorithm>
@@ -44,8 +51,13 @@ struct V2 {
 };
 
 inline V2 operator*(float s, const V2& v) { return v * s; }
+inline float dot(const V2& a, const V2& b) { return a.x * b.x + a.y * b.y; }
 inline float length(const V2& v) { return std::sqrt(v.x * v.x + v.y * v.y); }
 inline float distance(const V2& a, const V2& b) { return length(a - b); }
+inline V2 normalize(const V2& v) {
+    float l = length(v);
+    return l > 0.0f ? v / l : V2{0.0f, 0.0f};
+}
 inline V2 clamp(const V2& v, const V2& lo, const V2& hi) {
     return {clampf(v.x, lo.x, hi.x), clampf(v.y, lo.y, hi.y)};
 }

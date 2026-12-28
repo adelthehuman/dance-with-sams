@@ -3,6 +3,7 @@
 #include <cmath>
 #include <algorithm>
 #include "math.hpp"
+#include "airframe.hpp"
 
 namespace dws {
 
@@ -13,12 +14,22 @@ struct FlightInput {
     float rudder = 0.0f;   // +1 = nose right
 };
 
+struct FlightFrame {
+    float t = 0.0f;
+    V3 pos{};
+    V3 vel{};
+};
+
 struct Aircraft {
     static constexpr float kAbThreshold = 0.8f;
     static constexpr float kBrakeZone = 0.12f;
     static constexpr float kCornerSpeed = 160.0f;
     static constexpr float kMaxG = 22.0f;
     static constexpr float kTank = 1000.0f;
+
+    Airframe kind = Airframe::Striker;
+    float stealth = 1.0f;
+    float signature = 1.0f;
 
     V3 pos{0.0f, 1000.0f, 0.0f};
     V3 vel{0.0f, 0.0f, -280.0f};
@@ -38,7 +49,14 @@ struct Aircraft {
     float brake = 0.0f;
     float sweep = 0.0f;
     float beta = 0.0f;
+    V3 jolt{};
     float stallClock = 0.0f;
+
+    void setKind(Airframe k) {
+        kind = k;
+        stealth = airframeSignature(k);
+        signature = stealth;
+    }
 
     float shownG() const { return g > 1.0f ? 1.0f + (g - 1.0f) * 8.0f / (kMaxG - 1.0f) : g; }
 
@@ -101,21 +119,22 @@ struct Aircraft {
 
         brake += ((i.throttle < kBrakeZone ? 1.0f : 0.0f) - brake) * std::min(1.0f, dt / 0.25f);
 
-        float wantSweep = flaps > 0.1f ? 0.0f : sweepFor(v);
+        float wantSweep = (flaps > 0.1f || !airframeSwings(kind)) ? 0.0f : sweepFor(v);
         sweep += clampf(wantSweep - sweep, -0.8f * dt, 0.8f * dt);
 
         float rollAuthority = clampf(v / 180.0f, 0.35f, 1.0f) * (stalled ? 0.4f : 1.0f);
         float rock = stalled ? std::sin(stallClock * 4.5f) * 0.9f : 0.0f;
-        rollRate += (clampf(i.roll, -1.0f, 1.0f) * (3.7f - 1.1f * gear) * rollAuthority + rock - rollRate) * std::min(1.0f, dt / 0.1f);
+        rollRate += (clampf(i.roll, -1.0f, 1.0f) * (3.7f - 1.1f * gear) * airframeRoll(kind) * rollAuthority + rock - rollRate) * std::min(1.0f, dt / 0.1f);
 
         float cosPitch = std::max(0.05f, std::sqrt(std::max(0.0f, 1.0f - f.y * f.y)));
         float cb = clampf(u.y / cosPitch, -1.0f, 1.0f);
         float trim = cosPitch * (cb > 0.5f ? 1.0f / cb : (cb > 0.0f ? lerpf(1.0f, 2.0f, cb * 2.0f) : lerpf(1.0f, -1.0f, -cb)));
 
         float corner = lerpf(kCornerSpeed, 135.0f, flaps);
-        float nMax = kMaxG * std::min(1.0f, (v / corner) * (v / corner)) * (stalled ? 0.3f : 1.0f) * (1.0f - 0.5f * gear);
+        float kindMaxG = airframeMaxG(kind);
+        float nMax = kindMaxG * std::min(1.0f, (v / corner) * (v / corner)) * (stalled ? 0.3f : 1.0f) * (1.0f - 0.5f * gear);
         float p = clampf(i.pitch, -1.0f, 1.0f);
-        float want = clampf(p >= 0.0f ? lerpf(trim, kMaxG, p) : lerpf(trim, -7.0f, -p), -std::min(7.0f, nMax), nMax);
+        float want = clampf(p >= 0.0f ? lerpf(trim, kindMaxG, p) : lerpf(trim, -7.0f, -p), -std::min(7.0f, nMax), nMax);
         g += (want - g) * std::min(1.0f, dt / 0.11f);
 
         float pitchRate = (g * kGravity - kGravity * u.y) / v;
@@ -133,9 +152,18 @@ struct Aircraft {
                 dq = Quat::fromAngleAxis(0.8f * dt, axis / l) * dq;
             }
         }
+        if (lengthSq(jolt) > 1e-6f) {
+            V3 now = jolt * std::min(1.0f, dt / 0.22f);
+            jolt -= now;
+            dq = Quat::fromAngleAxis(now.x, r)
+               * Quat::fromAngleAxis(-now.y, u)
+               * Quat::fromAngleAxis(now.z, f)
+               * dq;
+        }
         rot = (dq * rot).normalized();
 
-        float drag = 7.9e-5f * v * v + 1750.0f * g * g / (v * v)
+        float drag = 7.9e-5f * airframeDrag(kind) * v * v
+                   + 1750.0f * airframeTurnDrag(kind) * g * g / (v * v)
                    + std::fabs(beta) * 25.0f
                    + brake * (3.0f + 2.2e-4f * v * v)
                    + gear * (1.8f + 7e-5f * v * v);
@@ -148,6 +176,12 @@ struct Aircraft {
         vel = dir * nv;
         pos += vel * dt;
     }
+};
+
+struct JetFrame {
+    float t = 0.0f;
+    Aircraft jet;
+    float bay = 0.0f;
 };
 
 } // namespace dws

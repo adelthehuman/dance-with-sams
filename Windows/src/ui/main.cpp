@@ -6,6 +6,12 @@
 #include <dwmapi.h>
 #include <mmsystem.h>
 #include <wincodec.h>
+#ifdef near
+#undef near
+#endif
+#ifdef far
+#undef far
+#endif
 #include <chrono>
 #include <cmath>
 #include <fstream>
@@ -32,8 +38,9 @@ struct AppState {
     HudAndUI hud;
 
     Quat camRot = Quat::identity();
+    Camera lastCam{};
     std::optional<V3> deathCam;
-    std::array<const Missile*, AudioEngine::kVoices> hissing{};
+    std::array<const FlightLog::Track*, AudioEngine::kVoices> hissing{};
 
     bool fullscreen = false;
     WINDOWPLACEMENT savedPlacement{sizeof(WINDOWPLACEMENT)};
@@ -77,8 +84,8 @@ struct AppState {
             float a = rTime * 0.12f;
             V3 off{std::cos(a) * 30.0f, 7.0f + 4.0f * std::sin(a * 0.7f), std::sin(a) * 30.0f};
             c.pos = jPos + off;
-            c.rot = Quat::fromAngleAxis(0.36f, {0, 1, 0}) * Camera::look(-off);
-            c.tanY = 0.42f;
+            c.rot = Quat::fromAngleAxis(0.36f, {0, 1, 0}) * Camera::look(-off) * Quat::fromAngleAxis(-0.13f, {1, 0, 0});
+            c.tanY = 0.46f;
             return c;
         }
         if (fp) {
@@ -114,7 +121,8 @@ struct AppState {
             switch (e.kind) {
                 case GameEvent::Kind::BombAway:  model.audio.click(); break;
                 case GameEvent::Kind::NoBombs:   g.say("NO BOMBS LEFT", 1.5f); break;
-                case GameEvent::Kind::Explosion: model.audio.boom(e.value); break;
+                case GameEvent::Kind::Explosion: model.audio.boom(e.value, e.pitch, e.far); break;
+                case GameEvent::Kind::Thunder:   model.audio.thunder(e.value, e.pitch, e.far); break;
                 case GameEvent::Kind::Chaff:     model.audio.click(); break;
                 case GameEvent::Kind::Touchdown: model.audio.boom(0.25f); break;
                 case GameEvent::Kind::Serviced:  model.audio.click(); break;
@@ -131,36 +139,63 @@ struct AppState {
             hissing.fill(nullptr);
             return;
         }
+
+        CIWS::Heard bestGun{0.0f, 1.0f, 0.0f};
+        for (const auto& gun : g.guns) {
+            auto h = gun->heard(g.jet);
+            if (h.level > bestGun.level) bestGun = h;
+        }
+        a.hush.store(false, std::memory_order_relaxed);
+        a.guns.store(bestGun.level, std::memory_order_relaxed);
+        if (bestGun.level > 0.0f) {
+            a.gunPitch.store(bestGun.pitch, std::memory_order_relaxed);
+            a.gunFar.store(bestGun.far, std::memory_order_relaxed);
+        }
+
         a.rain.store(g.stage.sky == Sky::Rain ? 1.0f : (g.stage.sky == Sky::Storm ? 1.7f : 0.0f), std::memory_order_relaxed);
         a.engineLevel.store(0.35f + g.jet.engine * 0.65f, std::memory_order_relaxed);
         a.afterburner.store(g.jet.afterburner() ? 1.0f : 0.0f, std::memory_order_relaxed);
 
-        std::vector<const Missile*> sorted;
-        sorted.reserve(g.missiles.size());
-        for (const auto& m : g.missiles) sorted.push_back(m.get());
-        std::sort(sorted.begin(), sorted.end(), [&](const Missile* x, const Missile* y) {
-            return distance(x->pos, g.jet.pos) < distance(y->pos, g.jet.pos);
-        });
-        if (sorted.size() > static_cast<size_t>(AudioEngine::kVoices)) sorted.resize(AudioEngine::kVoices);
+        struct HeardTrack {
+            const FlightLog::Track* track;
+            float level, pitch, far;
+        };
+        std::vector<HeardTrack> heard;
+        for (const auto& tr : g.log.tracks) {
+            if (!tr->lit.has_value()) continue;
+            float endT = tr->end.has_value() ? *tr->end : g.time;
+            if (g.time - endT >= Acoustics::kHissRange / Acoustics::kHissSpeed) continue;
+            if (auto h = Acoustics::hiss(*tr, g.time, g.jet)) {
+                heard.push_back({tr.get(), h->level, h->pitch, h->far});
+            }
+        }
+        std::sort(heard.begin(), heard.end(), [](const HeardTrack& x, const HeardTrack& y) { return x.level > y.level; });
+        if (heard.size() > static_cast<size_t>(AudioEngine::kVoices)) heard.resize(AudioEngine::kVoices);
 
         for (auto& slot : hissing) {
-            if (slot && std::find(sorted.begin(), sorted.end(), slot) == sorted.end()) slot = nullptr;
+            if (!slot) continue;
+            bool found = false;
+            for (const auto& h : heard) if (h.track == slot) { found = true; break; }
+            if (!found) slot = nullptr;
         }
-        for (const Missile* m : sorted) {
-            if (std::find(hissing.begin(), hissing.end(), m) == hissing.end()) {
-                for (auto& slot : hissing) {
-                    if (!slot) { slot = m; break; }
-                }
+        for (const auto& h : heard) {
+            bool assigned = false;
+            for (auto& slot : hissing) if (slot == h.track) { assigned = true; break; }
+            if (!assigned) {
+                for (auto& slot : hissing) if (!slot) { slot = h.track; break; }
             }
         }
         for (int i = 0; i < AudioEngine::kVoices; ++i) {
-            if (hissing[i]) {
-                auto h = Acoustics::hiss(*hissing[i], g.jet);
-                a.setHiss(i, h.level, h.pitch);
-            } else {
-                a.setHiss(i, 0.0f, 1.0f);
-            }
+            const HeardTrack* match = nullptr;
+            for (const auto& h : heard) if (h.track == hissing[i]) { match = &h; break; }
+            if (match) a.setHiss(i, match->level, match->pitch, match->far);
+            else a.setHiss(i, 0.0f, 1.0f, 0.0f);
         }
+
+        auto cue = g.strikeCue();
+        float seekerVal = (!g.outcome.has_value() && (cue == StrikeCue::Locking || cue == StrikeCue::Ready))
+            ? std::max(0.01f, g.seeker) : 0.0f;
+        a.seeker.store(seekerVal, std::memory_order_relaxed);
 
         AudioEngine::Tone tone = AudioEngine::Tone::None;
         if (g.outcome.has_value()) tone = AudioEngine::Tone::None;
@@ -177,7 +212,6 @@ struct AppState {
     void renderFrame(float dt, float nowSec, bool stepInput = true, bool vsync = true,
                      const std::wstring* capturePath = nullptr, Camera* outCam = nullptr) {
         if (pendingW > 0 && pendingH > 0) {
-            // Release D2D's reference to the swapchain backbuffer BEFORE ResizeBuffers (required for FLIP_DISCARD).
             hud.releaseBackbuffer();
             renderer.resize(pendingW, pendingH);
             hud.onResize(renderer.backBuffer(), renderer.backWidth(), renderer.backHeight());
@@ -195,18 +229,21 @@ struct AppState {
         bool gameChanged = (model.game.get() != curGame);
 
         Game& game = *model.game;
-        if (!gameChanged && (model.screen == Screen::Playing || model.screen == Screen::Menu)) {
+        if (!gameChanged && (model.screen == Screen::Playing || model.screen == Screen::Menu
+                             || (model.screen == Screen::Scores && game.attract))) {
             if (model.screen == Screen::Playing) game.input = model.flightInput();
             game.update(dt);
             handleEvents(game);
             updateSound(game);
-            if (game.finished() && model.screen == Screen::Playing) model.finish();
+            if (game.finished() && model.screen == Screen::Playing) model.flightOver();
         }
 
         float aspect = static_cast<float>(renderer.backWidth()) / static_cast<float>(renderer.backHeight());
         if (model.screen == Screen::Replay && model.replay) {
-            model.replay->advance(dt);
+            auto bangs = model.replay->advance(dt, lastCam.pos);
+            for (const auto& b : bangs) model.audio.boom(b.level, b.pitch, b.far);
             Camera cam = model.replay->camera(aspect);
+            lastCam = cam;
             if (outCam) *outCam = cam;
             ReplayView rv{&model.replay->log(), model.replay->time, 1.2f + model.replay->speed * 0.35f};
             renderer.drawScene(game, cam, false, model.dither, model.wobble, model.sharp, &rv);
@@ -218,8 +255,39 @@ struct AppState {
             return;
         }
 
+        if (model.screen == Screen::KillCam && model.killCam) {
+            auto& k = *model.killCam;
+            V3 before = k.view().pos;
+            auto bangs = k.advance(dt);
+            for (const auto& b : bangs) model.audio.boom(b.level, b.pitch, b.far);
+            auto e = k.view();
+            auto s = k.shot();
+            float lvl = (k.launched() && !k.struck())
+                ? clampf(1.1f - distance(s.pos, e.pos) / 700.0f, 0.0f, 1.0f) * (k.time - k.launch < Missile::kBoostTime ? 1.0f : 0.55f)
+                : 0.0f;
+            model.audio.setHiss(0, lvl,
+                Acoustics::doppler(s.pos, s.vel, e.pos, (e.pos - before) / std::max(dt, 1e-3f)),
+                distance(s.pos, e.pos));
+            Camera cam;
+            cam.aspect = aspect;
+            cam.pos = e.pos;
+            cam.rot = Camera::look(e.look);
+            cam.tanY = e.tanY;
+            lastCam = cam;
+            if (outCam) *outCam = cam;
+            renderer.drawScene(game, cam, false, model.dither, model.wobble, model.sharp, nullptr);
+            auto* srv = hud.renderHud(model, cam, nowSec);
+            renderer.compositeHud(srv, model.sharp);
+            hud.renderPanels(model, fullscreen, [this]() { toggleFullscreen(); });
+            if (capturePath) saveBackbufferPng(*capturePath);
+            renderer.present(vsync);
+            if (k.over()) model.endKillCam();
+            return;
+        }
+
         bool fp = model.firstPerson && game.jet.alive && !game.attract;
         Camera cam = buildCamera(game, dt, fp, aspect);
+        lastCam = cam;
         if (outCam) *outCam = cam;
         renderer.drawScene(game, cam, fp, model.dither, model.wobble, model.sharp, nullptr);
         auto* srv = hud.renderHud(model, cam, nowSec);
@@ -414,6 +482,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR cmdLine, int showCmd) {
         app->deathCam.reset();
         app->camRot = g.jet.rot;
     };
+    app->model.onToggleFullscreen = [&app]() { app->toggleFullscreen(); };
     app->model.loading = false;
 
     if (!verifyDir.empty()) {
@@ -421,41 +490,32 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR cmdLine, int showCmd) {
         UpdateWindow(app->hwnd);
         CreateDirectoryW(verifyDir.c_str(), nullptr);
 
-        // 1. Menu
+        // 1. Menu (with Survival + Hangar panels)
         app->model.sharp = false;
         std::wstring p1 = verifyDir + L"\\01_menu.png";
         for (int i = 0; i < 4; ++i) app->renderFrame(1.0f / 60.0f, static_cast<float>(i) / 60.0f, false, false, i == 3 ? &p1 : nullptr);
 
-        // 2. Mission Title
-        app->model.start();
-        app->model.titleTime = 1.2f;
-        std::wstring p2 = verifyDir + L"\\02_title.png";
-        app->renderFrame(1.0f / 60.0f, 1.2f, false, false, &p2);
-
-        // 3. Retro flight
+        // 2. Survival flight (sharp, Mountains dusk)
+        app->model.sharp = true;
+        app->model.startSurvival();
         app->model.skipTitle();
+        std::wstring p2 = verifyDir + L"\\02_survival.png";
+        for (int i = 0; i < 45; ++i) app->renderFrame(1.0f / 60.0f, 1.0f + static_cast<float>(i) / 60.0f, false, false, i == 44 ? &p2 : nullptr);
+
+        // 3. Survival scores screen
+        app->model.screen = Screen::Scores;
+        std::wstring p3 = verifyDir + L"\\03_scores.png";
+        app->renderFrame(1.0f / 60.0f, 2.0f, false, false, &p3);
+
+        // 4. Retro campaign flight
+        app->model.toMenu();
         app->model.sharp = false;
         app->model.dither = true;
         app->model.wobble = true;
-        std::wstring p3 = verifyDir + L"\\03_retro_flight.png";
-        for (int i = 0; i < 60; ++i) app->renderFrame(1.0f / 60.0f, 2.0f + static_cast<float>(i) / 60.0f, false, false, i == 59 ? &p3 : nullptr);
-
-        // 4. Sharp flight
-        app->model.sharp = true;
-        std::wstring p4 = verifyDir + L"\\04_sharp_flight.png";
-        for (int i = 0; i < 10; ++i) app->renderFrame(1.0f / 60.0f, 3.0f + static_cast<float>(i) / 60.0f, false, false, i == 9 ? &p4 : nullptr);
-
-        // 5. Settings modal
-        app->model.pause();
-        app->model.settingsOpen = true;
-        std::wstring p5 = verifyDir + L"\\05_settings.png";
-        app->renderFrame(1.0f / 60.0f, 3.2f, false, false, &p5);
-
-        // 6. Trophies modal
-        app->model.settingsOpen = false;
-        app->model.trophiesOpen = true;
-        std::wstring p6 = verifyDir + L"\\06_trophies.png";
-        app->renderFrame(1.0f / 60.0f, 3.3f, false, false, &p6);
+        app->model.fly();
+        app->model.skipTitle();
+        std::wstring p4 = verifyDir + L"\\04_retro_flight.png";
+        for (int i = 0; i < 45; ++i) app->renderFrame(1.0f / 60.0f, 3.0f + static_cast<float>(i) / 60.0f, false, false, i == 44 ? &p4 : nullptr);
 
         DestroyWindow(app->hwnd);
         CoUninitialize();
@@ -466,7 +526,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR cmdLine, int showCmd) {
         timeBeginPeriod(1);
         ShowWindow(app->hwnd, SW_SHOWNOACTIVATE);
         UpdateWindow(app->hwnd);
-        app->model.start();
+        app->model.fly();
         app->model.skipTitle();
 
         std::string outPath(benchPath.begin(), benchPath.end());
@@ -476,14 +536,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR cmdLine, int showCmd) {
         auto runPass = [&](const char* label, bool sharpMode) {
             app->model.sharp = sharpMode;
             constexpr int kWarmup = 20;
-            constexpr int kFrames = 225; // ~3 s at 75 Hz
-            std::vector<double> dts;
-            std::vector<double> workMs;
-            std::vector<double> camStepRatios;
-            dts.reserve(kFrames);
-            workMs.reserve(kFrames);
-            camStepRatios.reserve(kFrames);
-
+            constexpr int kFrames = 225;
+            std::vector<double> dts, workMs, camStepRatios;
+            dts.reserve(kFrames); workMs.reserve(kFrames); camStepRatios.reserve(kFrames);
             auto startT = std::chrono::steady_clock::now();
             auto lastT = startT;
             V3 prevCam{};
@@ -510,10 +565,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR cmdLine, int showCmd) {
                 if (i >= kWarmup) {
                     dts.push_back(dtMs);
                     workMs.push_back(wMs);
-                    if (havePrev && dt > 1e-4f) {
-                        double speed = distance(cam.pos, prevCam) / dt;
-                        camStepRatios.push_back(speed);
-                    }
+                    if (havePrev && dt > 1e-4f) camStepRatios.push_back(distance(cam.pos, prevCam) / dt);
                 }
                 prevCam = cam.pos;
                 havePrev = true;
@@ -524,22 +576,15 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR cmdLine, int showCmd) {
             for (double v : dts) sum += v;
             for (double v : workMs) wSum += v;
             double avg = sum / dts.size();
-            double p50 = sorted[sorted.size() * 50 / 100];
-            double p95 = sorted[sorted.size() * 95 / 100];
-            double p99 = sorted[sorted.size() * 99 / 100];
-            double mx = sorted.back();
             double stepJitter = 0.0;
-            if (camStepRatios.size() > 2) {
-                double maxDiff = 0.0;
-                for (size_t i = 1; i < camStepRatios.size(); ++i) {
-                    maxDiff = std::max(maxDiff, std::fabs(camStepRatios[i] - camStepRatios[i - 1]));
-                }
-                stepJitter = maxDiff;
+            for (size_t i = 1; i < camStepRatios.size(); ++i) {
+                stepJitter = std::max(stepJitter, std::fabs(camStepRatios[i] - camStepRatios[i - 1]));
             }
             out << std::fixed << std::setprecision(2)
                 << label << ": fps=" << (1000.0 / avg)
-                << " avg_ms=" << avg << " p50_ms=" << p50
-                << " p95_ms=" << p95 << " p99_ms=" << p99 << " max_ms=" << mx
+                << " avg_ms=" << avg << " p50_ms=" << sorted[sorted.size() * 50 / 100]
+                << " p95_ms=" << sorted[sorted.size() * 95 / 100] << " p99_ms=" << sorted[sorted.size() * 99 / 100]
+                << " max_ms=" << sorted.back()
                 << " work_avg_ms=" << (wSum / workMs.size())
                 << " cam_speed_max_delta_mps=" << stepJitter << "\n";
         };

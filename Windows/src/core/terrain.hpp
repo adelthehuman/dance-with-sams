@@ -73,7 +73,7 @@ public:
                 float x = static_cast<float>(i) * kCell - kHalf;
                 float z = static_cast<float>(j) * kCell - kHalf;
                 float dz = std::fabs(z - Airbase::kZ);
-                if (dz >= 6500.0f) continue;
+                if (dz >= 6500.0f || map == MapKind::Mountains) continue;
                 float ceiling = Airbase::kLevel + std::max(0.0f, dz - Airbase::kHalfLength) * 0.05f
                                 + std::max(0.0f, std::fabs(x) - 500.0f) * 0.45f;
                 h[j * n + i] = std::min(h[j * n + i], ceiling);
@@ -219,6 +219,8 @@ private:
                 float n = noise(x / 1700.0f + off, z / 1700.0f + 3.0f);
                 return -45.0f + 420.0f * sstep(0.74f, 1.0f, n) * sstep(1500.0f, 3500.0f, d) * (0.6f + ridge);
             }
+            case MapKind::Mountains:
+                return land * (60.0f + 2300.0f * ridge * ridge * lerpf(0.75f, 1.25f, sstep(1500.0f, 10500.0f, d))) - 45.0f * (1.0f - land);
             case MapKind::City:
                 return land * (22.0f + 14.0f * noise(x / 1500.0f, z / 1500.0f) + 700.0f * ridge * ridge * sstep(5000.0f, 9500.0f, d)) - 45.0f * (1.0f - land);
         }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <unordered_set>
+#include <vector>
 #include <utility>
 #include "../core/math.hpp"
 #include "../core/key_stick.hpp"
@@ -14,6 +15,10 @@ enum class ControlStyle : int {
     Nintendo = 3
 };
 
+inline bool controlIsPad(ControlStyle s) {
+    return s != ControlStyle::Keyboard;
+}
+
 struct ControlLabels {
     const char* bomb;
     const char* chaff;
@@ -23,6 +28,7 @@ struct ControlLabels {
     const char* rudderR;
     const char* power;
     const char* steer;
+    const char* move;
     const char* go;
     const char* back;
     const char* pause;
@@ -31,13 +37,13 @@ struct ControlLabels {
 inline ControlLabels controlLabels(ControlStyle s) {
     switch (s) {
         case ControlStyle::Keyboard:
-            return {"SPACE", "SHIFT", "M", "C", "LEFT", "RIGHT", "UP / DOWN", "WASD", "RETURN", "ESC", "ESC"};
+            return {"SPACE", "SHIFT", "M", "C", "LEFT", "RIGHT", "UP / DOWN", "WASD", "ARROWS", "RETURN", "ESC", "ESC"};
         case ControlStyle::Xbox:
-            return {"B", "A", "X", "Y", "LB", "RB", "LT / RT", "LEFT STICK", "A", "B", "MENU"};
+            return {"B", "A", "X", "Y", "LB", "RB", "LT / RT", "LEFT STICK", "D-PAD / STICK", "A", "B", "MENU"};
         case ControlStyle::PlayStation:
-            return {"O", "X", "SQ", "TRI", "L1", "R1", "L2 / R2", "LEFT STICK", "X", "O", "OPTIONS"};
+            return {"O", "X", "SQ", "TRI", "L1", "R1", "L2 / R2", "LEFT STICK", "D-PAD / STICK", "X", "O", "OPTIONS"};
         case ControlStyle::Nintendo:
-            return {"A", "B", "Y", "X", "L", "R", "ZL / ZR", "LEFT STICK", "B", "A", "+"};
+            return {"A", "B", "Y", "X", "L", "R", "ZL / ZR", "LEFT STICK", "D-PAD / STICK", "B", "A", "+"};
     }
     return controlLabels(ControlStyle::Keyboard);
 }
@@ -63,7 +69,11 @@ public:
         Buttons pressed{};
         bool go = false;
         bool back = false;
+        std::vector<char> typed;
+        V2 menu{}; // held direction for menus: x right, y down
     };
+
+    bool typing = false;
 
     ExternalInput();
     void tap(int vk) { tapped_.insert(vk); }
@@ -77,12 +87,13 @@ private:
     Buttons oldPad_{}, oldKeys_{};
     bool oldGo_ = false;
     std::unordered_set<int> tapped_;
+    std::unordered_set<int> oldLetters_;
     int activeXInputSlot_ = -1;
     bool joyConnected_ = false;
     float probeCooldown_ = 0.0f;
 
     static V2 deadZone(const V2& v);
-    bool pollGamepad(float dt, Buttons& pad, V2& stick, float& rudder, float& power, ControlStyle& outKind);
+    bool pollGamepad(float dt, Buttons& pad, V2& stick, V2& aim, float& rudder, float& power, ControlStyle& outKind);
 };
 
 } // namespace dws

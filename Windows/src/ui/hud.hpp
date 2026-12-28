@@ -28,10 +28,10 @@ public:
     void onExternalPress(const ExternalPress& p);
     void update(float dt);
 
-    // Draws the flight HUD (or replay map labels) into the offscreen HUD texture and returns its SRV.
+    // Draws the flight HUD (or replay/killcam labels) into the offscreen HUD texture and returns its SRV.
     ID3D11ShaderResourceView* renderHud(const GameModel& model, const Camera& cam, float nowSec);
 
-    // Draws crisp full-res UI panels (Menu, Title, Paused, Debrief, Settings, Trophies, Replay controls) onto the backbuffer.
+    // Draws crisp full-res UI panels onto the backbuffer.
     void renderPanels(GameModel& model, bool isFullscreen, std::function<void()> toggleFullscreen);
 
     // Mouse interaction (screen pixel coordinates)
@@ -61,6 +61,7 @@ private:
     ComPtr<ID3D11ShaderResourceView> hudSRV_;
     ComPtr<ID2D1RenderTarget> hudRT_;
     ComPtr<ID2D1SolidColorBrush> hudBrush_;
+    ComPtr<ID2D1Layer> hudClipLayer_;
     ComPtr<ID2D1StrokeStyle> dashStyle_;
     ComPtr<ID2D1StrokeStyle> dashStyleLong_;
     std::unordered_map<uint64_t, ComPtr<IDWriteTextFormat>> formatCache_;
@@ -116,8 +117,11 @@ private:
     };
     HudLayout computeHudLayout(float w, float h) const;
 
+    void drawKillLabels(const GameModel& model, const Camera& cam, float w, float h);
     void drawReplayLabels(const GameModel& model, const Camera& cam, float w, float h);
     void drawSymbology(const GameModel& model, const Camera& cam, float w, float h);
+    void drawStrikeCues(const GameModel& model, const Camera& cam, float w, float h);
+    void drawSeekerBox(const GameModel& model, const Camera& cam, const V3& target, float w, float h);
     void drawLandingAids(const GameModel& model, const Camera& cam, float w, float h);
     void drawLadder(const Aircraft& j, const Camera& cam, float w, float h);
     void drawEdgeArrow(const Camera& cam, const V3& worldPos, D2D1_COLOR_F col, const std::string& label, float w, float h);
@@ -128,17 +132,27 @@ private:
     void drawBanners(const GameModel& model, float w, float h);
 
     // UI Panel sub-passes
+    void drawFocusRing(float x, float y, float w, float h, bool active);
+    void drawLockIcon(float cx, float cy, D2D1_COLOR_F col, bool open = false);
     void drawMedalIcon(float cx, float cy, float size, Medal m);
     void drawTrophyIcon(float cx, float cy, Trophy t, D2D1_COLOR_F col);
     bool drawButton(const std::string& label, float x, float y, float w, float h, bool primary,
-                    bool disabled, std::function<void()> onClick, float fontSize = 15.0f, bool selected = false);
+                    bool disabled, std::function<void()> onClick, float fontSize = 15.0f,
+                    bool selected = false, MenuItem item = MenuItem::None, MenuItem cursor = MenuItem::None,
+                    float opacity = 1.0f);
     void drawToggle(const std::string& title, const std::string& desc, float x, float y, float w,
-                    bool on, bool disabled, std::function<void()> onClick);
+                    bool on, bool disabled, std::function<void()> onClick,
+                    MenuItem item = MenuItem::None, MenuItem cursor = MenuItem::None);
     void drawLoading(float w, float h);
     void drawMenu(GameModel& model, float w, float h);
+    void drawSurvivalPanel(GameModel& model, float rx, float ry);
+    void drawHangar(GameModel& model, float rx, float by);
     void drawMissionTitle(GameModel& model, float w, float h);
     void drawPaused(GameModel& model, float w, float h);
     void drawDebrief(GameModel& model, float w, float h);
+    void drawKillCamPanel(GameModel& model, float w, float h);
+    void drawInitialsPanel(GameModel& model, float w, float h);
+    void drawScorePanel(GameModel& model, float w, float h);
     void drawSettings(GameModel& model, float w, float h, bool isFullscreen, std::function<void()> toggleFullscreen);
     void drawTrophies(GameModel& model, float w, float h);
     void drawReplayPanel(GameModel& model, float w, float h);

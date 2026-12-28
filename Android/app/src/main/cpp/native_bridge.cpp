@@ -8,8 +8,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 
 #include "core/game.hpp"
+#include "core/killcam.hpp"
 #include "gles_renderer.hpp"
 #include "aaudio_synth.hpp"
 
@@ -20,6 +22,7 @@ namespace {
 struct EngineState {
     std::mutex mtx;
     std::unique_ptr<Game> game;
+    std::unique_ptr<KillCam> killCam;
     GlesRenderer renderer;
     AAudioSynth audio;
     bool glReady = false;
@@ -29,7 +32,7 @@ struct EngineState {
     Camera lastCam;
     Quat camRot = Quat::identity();
     std::optional<V3> deathCam;
-    std::array<const Missile*, AAudioSynth::kVoices> hissing{};
+    std::array<const FlightLog::Track*, AAudioSynth::kVoices> hissing{};
     std::mt19937 shakeRng{12345};
 
     // Replay state
@@ -43,9 +46,10 @@ struct EngineState {
     bool replayTouched = false;
     V3 replayCenter{}, replayFocus{};
     float replayRadius = 5000.0f;
+    float replayBack = 3200.0f;
 
     EngineState() {
-        game = std::make_unique<Game>(1, 0, Difficulty::Medium);
+        game = std::make_unique<Game>(1, 0, Difficulty::Medium, Airframe::Striker);
         game->attract = true;
         camRot = game->jet.rot;
     }
@@ -60,7 +64,7 @@ struct EngineState {
             float a = g.time * 0.12f;
             V3 off{std::cos(a) * 30.0f, 7.0f + 4.0f * std::sin(a * 0.7f), std::sin(a) * 30.0f};
             c.pos = j.pos + off;
-            c.rot = Quat::fromAngleAxis(0.36f, {0, 1, 0}) * Camera::look(-off);
+            c.rot = Quat::fromAngleAxis(0.1f, {0, 1, 0}) * Camera::look(-off);
             c.tanY = 0.42f;
             return c;
         }
@@ -96,7 +100,7 @@ struct EngineState {
         Camera c;
         c.aspect = aspect;
         c.tanY = 0.42f;
-        float dist = (replayFollow ? 3200.0f : replayRadius * 2.3f) / replayZoom;
+        float dist = (replayFollow ? replayBack : std::max(replayBack, replayRadius * 2.3f)) / replayZoom;
         V3 off{std::sin(replayYaw) * std::cos(replayPitch), std::sin(replayPitch), std::cos(replayYaw) * std::cos(replayPitch)};
         c.pos = replayFocus + off * dist;
         c.pos.y = std::max(c.pos.y, game->terrain.surface(c.pos) + 60.0f);
@@ -110,7 +114,8 @@ struct EngineState {
             switch (e.kind) {
                 case GameEvent::Kind::BombAway:  audio.click(); haptics |= 4; break;
                 case GameEvent::Kind::NoBombs:   g.say("NO BOMBS LEFT", 1.5f); break;
-                case GameEvent::Kind::Explosion: audio.boom(e.value); break;
+                case GameEvent::Kind::Explosion: audio.boom(e.value, e.pitch, e.far); break;
+                case GameEvent::Kind::Thunder:   audio.thunder(e.value, e.pitch, e.far); break;
                 case GameEvent::Kind::Hit:
                 case GameEvent::Kind::Crash:     haptics |= 8; break;
                 case GameEvent::Kind::Chaff:     audio.click(); haptics |= 2; break;
@@ -129,33 +134,62 @@ struct EngineState {
             hissing.fill(nullptr);
             return;
         }
+        audio.hush.store(false, std::memory_order_relaxed);
         audio.rain.store(g.stage.sky == Sky::Rain ? 1.0f : (g.stage.sky == Sky::Storm ? 1.7f : 0.0f), std::memory_order_relaxed);
         audio.engineLevel.store(0.35f + g.jet.engine * 0.65f, std::memory_order_relaxed);
         audio.afterburner.store(g.jet.afterburner() ? 1.0f : 0.0f, std::memory_order_relaxed);
+        audio.seeker.store(g.outcome.has_value() ? 0.0f : g.seeker, std::memory_order_relaxed);
 
-        std::vector<const Missile*> sorted;
-        sorted.reserve(g.missiles.size());
-        for (const auto& m : g.missiles) sorted.push_back(m.get());
-        std::sort(sorted.begin(), sorted.end(), [&](const Missile* x, const Missile* y) {
-            return distance(x->pos, g.jet.pos) < distance(y->pos, g.jet.pos);
+        // Closest audible CIWS rotary cannon
+        CIWS::Heard bestGun{0.0f, 1.0f, 0.0f};
+        for (const auto& gun : g.guns) {
+            auto h = gun->heard(g.jet);
+            if (h.level > bestGun.level) bestGun = h;
+        }
+        audio.guns.store(bestGun.level, std::memory_order_relaxed);
+        if (bestGun.level > 0.0f) {
+            audio.gunPitch.store(bestGun.pitch, std::memory_order_relaxed);
+            audio.gunFar.store(bestGun.far, std::memory_order_relaxed);
+        }
+
+        // 4-voice delayed missile hiss
+        struct HeardTrack {
+            const FlightLog::Track* track;
+            float level, pitch, far;
+        };
+        std::vector<HeardTrack> heard;
+        for (const auto& tr : g.log.tracks) {
+            if (tr->kind != FlightLog::Track::Kind::Missile) continue;
+            if (auto h = Acoustics::hiss(*tr, g.time, g.jet)) {
+                heard.push_back({tr.get(), h->level, h->pitch, h->far});
+            }
+        }
+        std::sort(heard.begin(), heard.end(), [](const HeardTrack& x, const HeardTrack& y) {
+            return x.level > y.level;
         });
-        if (sorted.size() > static_cast<size_t>(AAudioSynth::kVoices)) sorted.resize(AAudioSynth::kVoices);
+        if (heard.size() > static_cast<size_t>(AAudioSynth::kVoices)) heard.resize(AAudioSynth::kVoices);
 
         for (auto& slot : hissing) {
-            if (slot && std::find(sorted.begin(), sorted.end(), slot) == sorted.end()) slot = nullptr;
+            bool keep = false;
+            if (slot) {
+                for (const auto& h : heard) if (h.track == slot) { keep = true; break; }
+            }
+            if (!keep) slot = nullptr;
         }
-        for (const Missile* m : sorted) {
-            if (std::find(hissing.begin(), hissing.end(), m) == hissing.end()) {
-                for (auto& slot : hissing) if (!slot) { slot = m; break; }
+        for (const auto& h : heard) {
+            bool found = false;
+            for (const auto* slot : hissing) if (slot == h.track) { found = true; break; }
+            if (!found) {
+                for (auto& slot : hissing) if (!slot) { slot = h.track; break; }
             }
         }
         for (int i = 0; i < AAudioSynth::kVoices; ++i) {
+            const HeardTrack* match = nullptr;
             if (hissing[i]) {
-                auto h = Acoustics::hiss(*hissing[i], g.jet);
-                audio.setHiss(i, h.level, h.pitch);
-            } else {
-                audio.setHiss(i, 0.0f, 1.0f);
+                for (const auto& h : heard) if (h.track == hissing[i]) { match = &h; break; }
             }
+            if (match) audio.setHiss(i, match->level, match->pitch, match->far);
+            else audio.setHiss(i, 0.0f, 1.0f, 0.0f);
         }
 
         AAudioSynth::Tone tone = AAudioSynth::Tone::None;
@@ -216,11 +250,14 @@ JNIEXPORT void JNICALL Java_com_dancewithsams_game_NativeEngine_audioBoom(JNIEnv
     engine().audio.boom(v);
 }
 
-JNIEXPORT void JNICALL Java_com_dancewithsams_game_NativeEngine_loadGame(JNIEnv*, jclass, jint sortie, jint layout, jint diff, jboolean attract) {
+JNIEXPORT void JNICALL Java_com_dancewithsams_game_NativeEngine_loadGame(
+    JNIEnv*, jclass, jint sortie, jint layout, jint diff, jint airframe, jboolean attract) {
     auto& e = engine();
     std::lock_guard<std::mutex> lk(e.mtx);
     auto d = static_cast<Difficulty>(std::min(std::max(static_cast<int>(diff), 0), 3));
-    e.game = std::make_unique<Game>(sortie, layout, d);
+    auto af = (airframe == 1) ? Airframe::Ghost : Airframe::Striker;
+    e.killCam.reset();
+    e.game = std::make_unique<Game>(sortie, layout, d, af);
     e.game->attract = (attract == JNI_TRUE);
     e.deathCam.reset();
     e.camRot = e.game->jet.rot;
@@ -229,7 +266,44 @@ JNIEXPORT void JNICALL Java_com_dancewithsams_game_NativeEngine_loadGame(JNIEnv*
     e.needsLoad = true;
 }
 
-JNIEXPORT void JNICALL Java_com_dancewithsams_game_NativeEngine_setInput(JNIEnv*, jclass, jfloat roll, jfloat pitch, jfloat throttle, jfloat rudder) {
+JNIEXPORT void JNICALL Java_com_dancewithsams_game_NativeEngine_loadSurvival(
+    JNIEnv*, jclass, jint layout, jint diff, jint airframe) {
+    auto& e = engine();
+    std::lock_guard<std::mutex> lk(e.mtx);
+    auto d = static_cast<Difficulty>(std::min(std::max(static_cast<int>(diff), 0), 3));
+    auto af = (airframe == 1) ? Airframe::Ghost : Airframe::Striker;
+    e.killCam.reset();
+    e.game = std::make_unique<Game>(1, layout, d, af, true);
+    e.deathCam.reset();
+    e.camRot = e.game->jet.rot;
+    e.hissing.fill(nullptr);
+    e.replayOpen = false;
+    e.needsLoad = true;
+}
+
+JNIEXPORT jboolean JNICALL Java_com_dancewithsams_game_NativeEngine_startKillCam(JNIEnv*, jclass) {
+    auto& e = engine();
+    std::lock_guard<std::mutex> lk(e.mtx);
+    if (!e.game) return JNI_FALSE;
+    e.killCam = KillCam::create(*e.game);
+    if (e.killCam) {
+        e.audio.silence();
+        e.audio.hush.store(false, std::memory_order_relaxed);
+        return JNI_TRUE;
+    }
+    return JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL Java_com_dancewithsams_game_NativeEngine_endKillCam(JNIEnv*, jclass) {
+    auto& e = engine();
+    std::lock_guard<std::mutex> lk(e.mtx);
+    e.killCam.reset();
+    if (e.game) e.game->stagedReplay = false;
+    e.audio.silence();
+}
+
+JNIEXPORT void JNICALL Java_com_dancewithsams_game_NativeEngine_setInput(
+    JNIEnv*, jclass, jfloat roll, jfloat pitch, jfloat throttle, jfloat rudder) {
     auto& e = engine();
     std::lock_guard<std::mutex> lk(e.mtx);
     if (e.game) {
@@ -252,12 +326,16 @@ JNIEXPORT void JNICALL Java_com_dancewithsams_game_NativeEngine_releaseChaff(JNI
 JNIEXPORT void JNICALL Java_com_dancewithsams_game_NativeEngine_clearHitFlash(JNIEnv*, jclass) {
     auto& e = engine();
     std::lock_guard<std::mutex> lk(e.mtx);
-    if (e.game) e.game->hitFlash = 0.0f;
+    if (e.game) {
+        e.game->hitFlash = 0.0f;
+        e.game->flash = 0.0f;
+    }
 }
 
 JNIEXPORT jint JNICALL Java_com_dancewithsams_game_NativeEngine_stepAndRender(
-    JNIEnv*, jclass, jfloat dt, jboolean playing, jboolean menu,
-    jboolean firstPerson, jboolean dither, jboolean wobble, jboolean sharp, jboolean replayMode) {
+    JNIEnv*, jclass, jfloat dt, jboolean playing, jboolean attract,
+    jboolean firstPerson, jboolean dither, jboolean wobble, jboolean sharp,
+    jboolean replayMode, jboolean killCamMode) {
     auto& e = engine();
     std::lock_guard<std::mutex> lk(e.mtx);
     if (!e.glReady || !e.game) return 0;
@@ -269,18 +347,39 @@ JNIEXPORT jint JNICALL Java_com_dancewithsams_game_NativeEngine_stepAndRender(
     int flags = 0;
     dt = std::min(std::max(dt, 0.0f), 0.1f);
     Game& g = *e.game;
+    float aspect = static_cast<float>(e.viewW) / static_cast<float>(std::max(1, e.viewH));
 
-    if (playing || menu) {
-        g.update(dt);
-        flags |= e.handleEvents(g);
-        e.updateSound(g);
-        if (playing && g.finished()) flags |= 1;
+    if (killCamMode && e.killCam) {
+        auto& k = *e.killCam;
+        V3 before = k.view().pos;
+        auto bangs = k.advance(dt);
+        for (const auto& b : bangs) e.audio.boom(b.level, b.pitch, b.far);
+        auto v = k.view();
+        auto s = k.shot();
+        float lvl = (k.launched() && !k.struck())
+            ? clampf(1.1f - distance(s.pos, v.pos) / 700.0f, 0.0f, 1.0f) * (k.time - k.launch < Missile::kBoostTime ? 1.0f : 0.55f)
+            : 0.0f;
+        e.audio.setHiss(0, lvl,
+            Acoustics::doppler(s.pos, s.vel, v.pos, (v.pos - before) / std::max(dt, 1e-3f)),
+            distance(s.pos, v.pos));
+        Camera cam;
+        cam.aspect = aspect;
+        cam.tanY = v.tanY;
+        cam.pos = v.pos;
+        cam.rot = Camera::look(v.look);
+        e.lastCam = cam;
+        e.renderer.draw(g, cam, false, dither == JNI_TRUE, wobble == JNI_TRUE, sharp == JNI_TRUE, nullptr);
+        if (k.over()) flags |= 16;
+        return flags;
     }
 
-    float aspect = static_cast<float>(e.viewW) / static_cast<float>(std::max(1, e.viewH));
     if (replayMode && e.replayOpen) {
+        float linger = 1.2f + e.replaySpeed * 0.35f;
         if (e.replayPlaying) {
+            float was = e.replayTime;
             e.replayTime = std::min(e.replayLength(), e.replayTime + dt * e.replaySpeed);
+            auto bangs = g.log.bangs(was, e.replayTime, e.lastCam.pos);
+            for (const auto& b : bangs) e.audio.boom(b.level, b.pitch, b.far);
             if (e.replayTime >= e.replayLength()) e.replayPlaying = false;
         }
         if (!e.replayTouched) e.replayYaw += dt * 0.05f;
@@ -288,13 +387,26 @@ JNIEXPORT jint JNICALL Java_com_dancewithsams_game_NativeEngine_stepAndRender(
         if (e.replayFollow) {
             if (auto s = g.log.sample(e.replayTime)) want = s->pos;
         }
+        float farDist = 3200.0f;
+        if (auto fb = g.log.fireball(e.replayTime, linger)) {
+            farDist = std::max(farDist, (fb->radius + distance(want, fb->pos) * 0.5f) * 2.1f);
+            want = e.replayFollow ? (want + fb->pos) * 0.5f : fb->pos;
+        }
+        e.replayBack += (farDist - e.replayBack) * std::min(1.0f, dt * 4.0f);
         e.replayFocus += (want - e.replayFocus) * std::min(1.0f, dt * 6.0f);
 
         Camera cam = e.buildReplayCamera(aspect);
         e.lastCam = cam;
-        ReplayView rv{&g.log, e.replayTime, 1.2f + e.replaySpeed * 0.35f};
+        ReplayView rv{&g.log, e.replayTime, linger};
         e.renderer.draw(g, cam, false, dither == JNI_TRUE, wobble == JNI_TRUE, sharp == JNI_TRUE, &rv);
         return flags;
+    }
+
+    if (playing || attract) {
+        g.update(dt);
+        flags |= e.handleEvents(g);
+        e.updateSound(g);
+        if (playing && g.finished()) flags |= 1;
     }
 
     bool fp = (firstPerson == JNI_TRUE) && g.jet.alive && !g.attract;
@@ -318,17 +430,21 @@ JNIEXPORT void JNICALL Java_com_dancewithsams_game_NativeEngine_openReplay(JNIEn
     e.replayPitch = 0.62f;
     e.replayZoom = 1.0f;
     e.replayTouched = false;
+    e.replayBack = 3200.0f;
     auto [c, r] = e.game->log.extent();
     e.replayCenter = {c.x, e.game->terrain.surface(c.x, c.z), c.z};
     e.replayRadius = r;
     auto s0 = e.game->log.sample(0.0f);
     e.replayFocus = s0 ? s0->pos : e.replayCenter;
+    e.audio.silence();
+    e.audio.hush.store(false, std::memory_order_relaxed);
 }
 
 JNIEXPORT void JNICALL Java_com_dancewithsams_game_NativeEngine_closeReplay(JNIEnv*, jclass) {
     auto& e = engine();
     std::lock_guard<std::mutex> lk(e.mtx);
     e.replayOpen = false;
+    e.audio.silence();
 }
 
 JNIEXPORT void JNICALL Java_com_dancewithsams_game_NativeEngine_replayToggle(JNIEnv*, jclass) {
@@ -375,7 +491,6 @@ JNIEXPORT void JNICALL Java_com_dancewithsams_game_NativeEngine_replayZoom(JNIEn
     e.replayZoom = clampf(e.replayZoom * factor, 0.5f, 8.0f);
 }
 
-// Returns stage metadata for all 13 stages: "id|name|map|sky|sams|targets|moving"
 JNIEXPORT jstring JNICALL Java_com_dancewithsams_game_NativeEngine_getStageInfo(JNIEnv* env, jclass, jint sortie) {
     const auto& s = Stage::number(sortie);
     char buf[256];
@@ -388,35 +503,18 @@ JNIEXPORT jint JNICALL Java_com_dancewithsams_game_NativeEngine_getFinalSortie(J
     return Game::finalSortie();
 }
 
-// Packed snapshot for HUD + Menu + Debrief + Replay!
-// Header (64 floats) followed by variable sections:
-//   [0] time, [1] jet.alive, [2] jet.onGround, [3] jet.speed, [4] jet.pos.x, [5] jet.pos.y, [6] jet.pos.z,
-//   [7] jet.heading, [8] jet.pitchAngle, [9] jet.bankAngle, [10] jet.shownG, [11] jet.hp, [12] jet.fuel,
-//   [13] jet.stall, [14] jet.stalled, [15] agl, [16] bombsLeft, [17] chaffLeft, [18] targetsLeft,
-//   [19] samsCount, [20] egress, [21] exitDegrees, [22] exitDistNm, [23] needsBase, [24] showGuides,
-//   [25] servicing, [26] groundWarning, [27] radarLocked, [28] inboundCount, [29] closestClock,
-//   [30] closestTti, [31] landingDirection, [32] hasIls, [33] ilsCourse, [34] ilsSlope,
-//   [35] hasApproach, [36] approachGood, [37] hasImpact, [38] hasBombLock, [39] bombBlocked,
-//   [40] outcome (-1 none, 0 success, 1 shotDown, 2 crashed, 3 leftArea),
-//   [41] medal, [42] rating, [43] score, [44] evaded, [45] samsKilled, [46] gunsKilled,
-//   [47] damageTaken, [48] parTime, [49] stageId, [50] difficulty,
-//   [51] cam.pos.x, [52] cam.pos.y, [53] cam.pos.z,
-//   [54] cam.rot.ix, [55] cam.rot.iy, [56] cam.rot.iz, [57] cam.rot.r,
-//   [58] cam.tanY, [59] cam.aspect,
-//   [60] replayTime, [61] replayLength, [62] replayPlaying, [63] replaySpeed,
-//   [64] replayFollow, [65] jet.fwd.x, [66] jet.fwd.y, [67] jet.fwd.z,
-//   [68] jet.vel.x, [69] jet.vel.y, [70] jet.vel.z,
-//   [71] impact.x, [72] impact.y, [73] impact.z,
-//   [74] bombLock.x, [75] bombLock.y, [76] bombLock.z,
-//   [77] exit.x, [78] exit.y, [79] exit.z,
-//   [80] jet.input.roll, [81] jet.input.pitch,
-//   [82] samEntriesCount, [83] gunEntriesCount, [84] targetEntriesCount, [85] missileEntriesCount,
-//   [86] replayJetValid, [87] replayJetPos.x, [88] replayJetPos.y, [89] replayJetPos.z, [90] replayJetSpeed
-// Followed by arrays:
-//   SAMs (6 floats each): x, y, z, state (0 search,1 track,2 guide,3 dead), awake, lostAtReplay
-//   Guns (5 floats each): x, y, z, alive, lostAtReplay
-//   Primary Targets (6 floats each): x, y, z, halfY, moving, aliveAtReplay
-//   Missiles (6 floats each): x, y, z, guiding, fooled, tti
+JNIEXPORT jint JNICALL Java_com_dancewithsams_game_NativeEngine_getAirframeBombs(JNIEnv*, jclass, jint airframe, jint diff) {
+    auto af = (airframe == 1) ? Airframe::Ghost : Airframe::Striker;
+    auto d = static_cast<Difficulty>(std::min(std::max(static_cast<int>(diff), 0), 3));
+    return airframeBombs(af, d);
+}
+
+JNIEXPORT jint JNICALL Java_com_dancewithsams_game_NativeEngine_getAirframeChaff(JNIEnv*, jclass, jint airframe, jint diff) {
+    auto af = (airframe == 1) ? Airframe::Ghost : Airframe::Striker;
+    auto d = static_cast<Difficulty>(std::min(std::max(static_cast<int>(diff), 0), 3));
+    return airframeChaff(af, d);
+}
+
 JNIEXPORT jfloatArray JNICALL Java_com_dancewithsams_game_NativeEngine_getSnapshot(JNIEnv* env, jclass) {
     auto& e = engine();
     std::lock_guard<std::mutex> lk(e.mtx);
@@ -424,7 +522,7 @@ JNIEXPORT jfloatArray JNICALL Java_com_dancewithsams_game_NativeEngine_getSnapsh
     const Game& g = *e.game;
     const Aircraft& j = g.jet;
 
-    constexpr int kHeader = 91;
+    constexpr int kHeader = 122;
     std::vector<float> buf(kHeader, 0.0f);
     buf[0] = g.time;
     buf[1] = j.alive ? 1.0f : 0.0f;
@@ -513,16 +611,61 @@ JNIEXPORT jfloatArray JNICALL Java_com_dancewithsams_game_NativeEngine_getSnapsh
         }
     }
 
+    // v1.5 header fields [91..121]
+    buf[91] = g.survival ? 1.0f : 0.0f;
+    buf[92] = g.survived();
+    buf[93] = static_cast<float>(g.wave);
+    buf[94] = g.countdown();
+    buf[95] = g.bay;
+    buf[96] = g.visibility();
+    buf[97] = static_cast<float>(static_cast<int>(j.kind));
+    buf[98] = airframeHasBay(j.kind) ? 1.0f : 0.0f;
+    buf[99] = airframeLockRange(j.kind);
+    buf[100] = static_cast<float>(g.fullLoad());
+    buf[101] = static_cast<float>(g.chaffLoad());
+    buf[102] = j.gear;
+    buf[103] = g.strikeOn() ? 1.0f : 0.0f;
+    buf[104] = g.seeker;
+    buf[105] = g.updatedAt;
+    if (auto cue = g.strikeCue()) buf[106] = static_cast<float>(static_cast<int>(*cue));
+    else buf[106] = -1.0f;
+    if (auto fs = g.fuse()) buf[107] = *fs;
+    else buf[107] = -1.0f;
+
+    const Shock* sw = nullptr;
+    for (auto it = g.shocks.rbegin(); it != g.shocks.rend(); ++it) {
+        if (it->nuclear && !it->reachedJet) { sw = &(*it); break; }
+    }
+    if (sw && g.time - sw->born < 25.0f) {
+        buf[108] = 1.0f;
+        buf[109] = std::max(0.0f, distance(sw->pos, j.pos) - sw->radius(g.time)) / 1852.0f;
+        buf[110] = Game::kSafeRadius - distance(sw->pos, j.pos);
+    }
+    if (const Structure* st = g.strikeTarget()) {
+        buf[111] = 1.0f;
+        buf[112] = st->pos.x;
+        buf[113] = st->pos.y + st->half.y;
+        buf[114] = st->pos.z;
+    }
+    if (e.killCam && !e.killCam->struck()) {
+        buf[115] = 1.0f;
+        V3 kj = e.killCam->jet().pos;
+        buf[116] = kj.x; buf[117] = kj.y; buf[118] = kj.z;
+        buf[119] = distance(kj, e.killCam->launched() ? e.killCam->shot().pos : e.killCam->site->pos);
+    }
+
     int samCount = static_cast<int>(g.sams.size());
     int gunCount = static_cast<int>(g.guns.size());
     int tgtCount = 0;
     for (const auto& s : g.structures) if (s.primary) ++tgtCount;
     int mslCount = static_cast<int>(g.missiles.size());
+    int bombCount = static_cast<int>(g.bombs.size());
 
     buf[82] = static_cast<float>(samCount);
     buf[83] = static_cast<float>(gunCount);
     buf[84] = static_cast<float>(tgtCount);
     buf[85] = static_cast<float>(mslCount);
+    buf[120] = static_cast<float>(bombCount);
 
     for (size_t i = 0; i < g.sams.size(); ++i) {
         const auto& s = *g.sams[i];
@@ -541,6 +684,7 @@ JNIEXPORT jfloatArray JNICALL Java_com_dancewithsams_game_NativeEngine_getSnapsh
         buf.push_back(gun.dead ? 0.0f : 1.0f);
         buf.push_back(upR);
     }
+    // Primary Targets (12 floats each)
     for (size_t i = 0; i < g.structures.size(); ++i) {
         const auto& s = g.structures[i];
         if (!s.primary) continue;
@@ -548,28 +692,59 @@ JNIEXPORT jfloatArray JNICALL Java_com_dancewithsams_game_NativeEngine_getSnapsh
         float lost = (it != g.log.structureLost.end()) ? it->second : std::numeric_limits<float>::infinity();
         V3 p = e.replayOpen ? g.place(static_cast<int>(i), std::min(e.replayTime, lost)).pos : s.pos;
         float upR = e.replayOpen ? (e.replayTime < lost ? 1.0f : 0.0f) : (s.alive() ? 1.0f : 0.0f);
+        float kindCode = (s.kind == Structure::Kind::Plant) ? 2.0f
+                       : ((s.kind == Structure::Kind::Ship) ? 1.0f : 0.0f);
+        float leftSec = s.route ? std::max(0.0f, s.route->deadline - g.time) : 99999.0f;
+        float toGoM = s.route ? s.route->toGo(g.time) : 0.0f;
+        V3 dest = s.route ? s.route->end : V3{};
         buf.push_back(p.x); buf.push_back(p.y); buf.push_back(p.z);
         buf.push_back(s.half.y);
         buf.push_back(s.route.has_value() ? 1.0f : 0.0f);
         buf.push_back(upR);
+        buf.push_back(kindCode);
+        buf.push_back(s.yaw);
+        buf.push_back(leftSec);
+        buf.push_back(toGoM);
+        buf.push_back(dest.x);
+        buf.push_back(dest.z);
     }
+    // Missiles (7 floats each)
     for (const auto& m : g.missiles) {
         buf.push_back(m->pos.x); buf.push_back(m->pos.y); buf.push_back(m->pos.z);
         buf.push_back(m->guiding ? 1.0f : 0.0f);
         buf.push_back(m->fooled() ? 1.0f : 0.0f);
         buf.push_back(Game::timeToImpact(*m, j));
+        buf.push_back(m->homing ? 1.0f : 0.0f);
     }
+    // Bombs / nuclear missile (3 floats each)
+    for (const auto& b : g.bombs) {
+        buf.push_back(b.pos.x); buf.push_back(b.pos.y); buf.push_back(b.pos.z);
+    }
+    // Mover lanes for radar
+    size_t laneStart = buf.size();
+    for (const auto& m : g.movers()) {
+        const auto& rt = g.structures[m.index].route;
+        if (!rt || !rt->lane) continue;
+        std::vector<V2> pts;
+        for (float s = rt->travelled(g.time); s < rt->lane->length + 150.0f; s += 150.0f) {
+            pts.push_back(rt->lane->at(s));
+        }
+        buf.push_back(m.left < 60.0f ? 1.0f : 0.0f);
+        buf.push_back(static_cast<float>(pts.size()));
+        buf.push_back(rt->end.x);
+        buf.push_back(rt->end.z);
+        for (const auto& pt : pts) {
+            buf.push_back(pt.x);
+            buf.push_back(pt.y);
+        }
+    }
+    buf[121] = static_cast<float>(buf.size() - laneStart);
 
     jfloatArray out = env->NewFloatArray(static_cast<jsize>(buf.size()));
     env->SetFloatArrayRegion(out, 0, static_cast<jsize>(buf.size()), buf.data());
     return out;
 }
 
-// Returns dynamic text fields separated by '\n':
-// [0] message (empty if messageTime <= 0)
-// [1] approach advice ("SPEED  /  HEIGHT" or empty)
-// [2] replay note (empty if none active)
-// [3] earned trophy raw keys comma-separated
 JNIEXPORT jstring JNICALL Java_com_dancewithsams_game_NativeEngine_getSnapshotStrings(JNIEnv* env, jclass) {
     auto& e = engine();
     std::lock_guard<std::mutex> lk(e.mtx);

@@ -175,7 +175,8 @@ void main() {
     vec2 fsz = vec2(sz);
     ivec2 p = ivec2(clamp((v_ndc * 0.5 + 0.5) * fsz, vec2(0.0), fsz - 1.0));
     vec3 c = texelFetch(u_postTex, p, 0).rgb;
-    c = mix(c, vec3(0.9, 0.12, 0.05), u_cam.w * 0.55);
+    c = mix(c, vec3(0.9, 0.12, 0.05), max(u_cam.w, 0.0) * 0.55);
+    c = mix(c, vec3(1.0), max(-u_cam.w, 0.0));
     if (u_light.w > 0.5) {
         int idx = ((sz.y - 1 - p.y) & 3) * 4 + (p.x & 3);
         float d = (bayer[idx] + 0.5) / 16.0 - 0.5;
@@ -266,6 +267,7 @@ void GlesRenderer::freeLevelMeshes() {
         freeMesh(c.city);
     }
     chunks_.clear();
+    freeMesh(roads_);
     for (auto& p : structures_) {
         freeMesh(p.first);
         freeMesh(p.second);
@@ -309,7 +311,6 @@ bool GlesRenderer::init() {
 
     glGenVertexArrays(1, &emptyVao_);
 
-    // Procedural 64x64 2D texture array with mipmaps
     auto layers = generateProceduralTextures();
     glGenTextures(1, &texArray_);
     glBindTexture(GL_TEXTURE_2D_ARRAY, texArray_);
@@ -338,7 +339,6 @@ bool GlesRenderer::init() {
     glSamplerParameteri(sampCloudFine_, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glSamplerParameteri(sampCloudFine_, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 
-    // Dynamic sprite buffer
     glGenVertexArrays(1, &spriteVao_);
     glGenBuffers(1, &spriteVbo_);
     glBindVertexArray(spriteVao_);
@@ -348,7 +348,9 @@ bool GlesRenderer::init() {
     glBindVertexArray(0);
     spriteScratch_.reserve(kMaxSprites * 6);
 
-    // Static meshes
+    ghost_ = uploadMesh(Models::ghost());
+    doorL_ = uploadMesh(Models::bayDoor(-1.0f));
+    doorR_ = uploadMesh(Models::bayDoor(1.0f));
     jet_ = uploadMesh(Models::jet());
     wingL_ = uploadMesh(Models::wing(-1.0f));
     wingR_ = uploadMesh(Models::wing(1.0f));
@@ -377,6 +379,7 @@ bool GlesRenderer::init() {
 
 void GlesRenderer::destroy() {
     freeLevelMeshes();
+    freeMesh(ghost_); freeMesh(doorL_); freeMesh(doorR_);
     freeMesh(jet_); freeMesh(wingL_); freeMesh(wingR_); freeMesh(bomb_); freeMesh(missile_);
     freeMesh(samBase_); freeMesh(samDead_); freeMesh(launcher_); freeMesh(dish_);
     freeMesh(shadow_); freeMesh(brakePanel_); freeMesh(gear_); freeMesh(runway_);
@@ -462,11 +465,20 @@ void GlesRenderer::load(const Game& g) {
     freeMesh(plane_);
     plane_ = uploadMesh(Models::plane(theme_.plane));
 
-    std::vector<V3> samPos, roadCenters;
+    std::vector<V3> samPos, depots;
+    std::vector<std::shared_ptr<Lane>> lanes;
     for (const auto& s : g.sams) samPos.push_back(s->pos);
-    for (const auto& s : g.structures) if (s.route) roadCenters.push_back(s.route->center);
+    for (const auto& s : g.structures) {
+        if (s.route) {
+            depots.push_back(s.route->end);
+            if (g.stage.map != MapKind::Ocean && s.primary && s.route->lane) {
+                lanes.push_back(s.route->lane);
+            }
+        }
+    }
 
-    auto built = buildTerrainGeometry(g.terrain, theme_, g.targetCenter, samPos, roadCenters);
+    V3 baseCenter = g.survival ? V3{1e6f, 0.0f, 0.0f} : g.targetCenter;
+    auto built = buildTerrainGeometry(g.terrain, theme_, baseCenter, samPos, depots, lanes);
     chunks_.reserve(built.size());
     for (const auto& cb : built) {
         GlChunk gc;
@@ -477,6 +489,8 @@ void GlesRenderer::load(const Game& g) {
         gc.radius = cb.radius;
         chunks_.push_back(gc);
     }
+    roads_ = uploadMesh(buildRoadsGeometry(g.terrain, theme_, lanes));
+
     structures_.reserve(g.structures.size());
     for (const auto& s : g.structures) {
         structures_.emplace_back(uploadMesh(Models::structure(s)), uploadMesh(Models::rubble(s)));
@@ -496,7 +510,15 @@ void GlesRenderer::put(const GlMesh& m, const V3& p, const Camera& cam, const st
     glDrawArrays(GL_TRIANGLES, 0, m.count);
 }
 
-void GlesRenderer::putJet(const V3& p, const Quat& r, float sweep, const Camera& cam, float scale) {
+void GlesRenderer::putJet(const Game& g, const V3& p, const Quat& r, float sweep, const Camera& cam, bool isReplay, float scale) {
+    if (g.jet.kind != Airframe::Striker) {
+        put(ghost_, p, cam, r, {1, 1, 1, 1}, {1, 1, 0, 1}, scale);
+        if (g.jet.kind == Airframe::Ghost && !isReplay) {
+            put(doorL_, p + r.act({-0.64f, -0.62f, 0.4f}), cam, r * Quat::fromAngleAxis(-g.bay * 1.75f, {0, 0, 1}), {1, 1, 1, 1}, {1, 1, 0, 1}, scale);
+            put(doorR_, p + r.act({0.64f, -0.62f, 0.4f}), cam, r * Quat::fromAngleAxis(g.bay * 1.75f, {0, 0, 1}), {1, 1, 1, 1}, {1, 1, 0, 1}, scale);
+        }
+        return;
+    }
     put(jet_, p, cam, r, {1, 1, 1, 1}, {1, 1, 0, 1}, scale);
     put(wingL_, p + r.act(Models::kWingPivot * V3{-1.0f, 1.0f, 1.0f} * scale), cam,
         r * Quat::fromAngleAxis(sweep * 0.84f, {0, 1, 0}), {1, 1, 1, 1}, {1, 1, 0, 1}, scale);
@@ -518,7 +540,6 @@ void GlesRenderer::draw(const Game& g, const Camera& cam, bool firstPerson, bool
     float fogStart = replay == nullptr ? theme_.fogStart : 45000.0f;
     float fogEnd = replay == nullptr ? theme_.fogEnd : 90000.0f;
 
-    // OpenGL ES NDC Z in [-1, 1]
     Mat4 proj(
         {1.0f / (cam.tanY * cam.aspect), 0, 0, 0},
         {0, 1.0f / cam.tanY, 0, 0},
@@ -534,7 +555,9 @@ void GlesRenderer::draw(const Game& g, const Camera& cam, bool firstPerson, bool
     bool useWobble = wobble && !sharp;
     V3 fogCol = theme_.fog + (theme_.storm ? V3{0.4f, 0.44f, 0.58f} : V3::splat(0.35f)) * bolt;
     float lightLvl = (replay == nullptr ? theme_.light : std::max(theme_.light, 0.95f)) + bolt * 0.9f;
-    float hitFlash = replay == nullptr ? g.hitFlash : 0.0f;
+    float flashVal = (replay == nullptr)
+        ? (g.flash > 0.02f ? -std::min(1.0f, g.flash * 1.3f) : g.hitFlash)
+        : 0.0f;
 
     glBindFramebuffer(GL_FRAMEBUFFER, sharp ? msaaFbo_ : colorFbo_);
     glViewport(0, 0, w, h);
@@ -562,7 +585,7 @@ void GlesRenderer::draw(const Game& g, const Camera& cam, bool firstPerson, bool
     glUniform4f(sLoc_.camUp, up.x, up.y, up.z, cam.tanY);
     glUniform4f(sLoc_.camFwd, fwd.x, fwd.y, fwd.z, g.time);
     glUniform4f(sLoc_.zenith, theme_.zenith.x, theme_.zenith.y, theme_.zenith.z, sharp ? 1.0f : 0.0f);
-    glUniform4f(sLoc_.cam, cam.pos.x, cam.pos.y, cam.pos.z, hitFlash);
+    glUniform4f(sLoc_.cam, cam.pos.x, cam.pos.y, cam.pos.z, flashVal);
     glUniform4f(sLoc_.sky, theme_.cover, theme_.stars, theme_.glow, lightLvl);
     glUniform1i(sLoc_.texPoint, 0);
     glUniform1i(sLoc_.texCloud, 2);
@@ -578,7 +601,7 @@ void GlesRenderer::draw(const Game& g, const Camera& cam, bool firstPerson, bool
     glUniform4f(wLoc_.fog, fogCol.x, fogCol.y, fogCol.z, useWobble ? 1.0f : 0.0f);
     glUniform4f(wLoc_.range, fogStart, fogEnd, static_cast<float>(w), static_cast<float>(h));
     glUniform4f(wLoc_.zenith, theme_.zenith.x, theme_.zenith.y, theme_.zenith.z, sharp ? 1.0f : 0.0f);
-    glUniform4f(wLoc_.cam, cam.pos.x, cam.pos.y, cam.pos.z, hitFlash);
+    glUniform4f(wLoc_.cam, cam.pos.x, cam.pos.y, cam.pos.z, flashVal);
     glUniform4f(wLoc_.sky, theme_.cover, theme_.stars, theme_.glow, lightLvl);
     glUniform1i(wLoc_.texPoint, 0);
     glUniform1i(wLoc_.texFine, 1);
@@ -598,7 +621,16 @@ void GlesRenderer::draw(const Game& g, const Camera& cam, bool firstPerson, bool
     float waterScroll = theme_.plane == Tex::Water ? std::fmod(g.time * 0.02f, 1.0f) : 0.0f;
     put(plane_, planePos, cam, std::nullopt, V4(theme_.water * streets, 1.0f), {0.2f, 1.0f, waterScroll, 1.0f}, replay == nullptr ? 1.0f : 5.0f);
 
-    if (flatLength(Airbase::center() - cam.pos) < fogEnd + 2000.0f) {
+    if (roads_.count > 0) {
+        glDepthMask(GL_FALSE);
+        glEnable(GL_POLYGON_OFFSET_FILL);
+        glPolygonOffset(-2.0f, -24.0f);
+        put(roads_, {}, cam, std::nullopt, {1, 1, 1, 1}, {0.2f, 1.0f, 0.0f, 1.0f});
+        glDisable(GL_POLYGON_OFFSET_FILL);
+        glDepthMask(GL_TRUE);
+    }
+
+    if (!g.survival && flatLength(Airbase::center() - cam.pos) < fogEnd + 2000.0f) {
         glDepthMask(GL_FALSE);
         glEnable(GL_POLYGON_OFFSET_FILL);
         glPolygonOffset(-2.0f, -48.0f);
@@ -623,7 +655,12 @@ void GlesRenderer::draw(const Game& g, const Camera& cam, bool firstPerson, bool
         }
         float big = (replay != nullptr && s.half.z < 12.0f) ? std::max(1.0f, distance(pos, cam.pos) * 0.0016f) : 1.0f;
         std::optional<Quat> q;
-        if (s.route.has_value()) q = Quat::fromAngleAxis(-yaw, {0, 1, 0});
+        if (s.route.has_value()) {
+            V3 fwdDir{std::sin(yaw) * 8.0f, 0.0f, -std::cos(yaw) * 8.0f};
+            float rise = (s.kind == Structure::Kind::Ship) ? 0.0f
+                : (g.terrain.surface(pos + fwdDir) - g.terrain.surface(pos - fwdDir));
+            q = Quat::fromAngleAxis(-yaw, {0, 1, 0}) * Quat::fromAngleAxis(std::atan2(rise, 16.0f), {1, 0, 0});
+        }
         put(alive ? structures_[i].first : structures_[i].second, pos, cam, q, {1, 1, 1, 1},
             {1.0f, theme_.storm ? 0.93f : (theme_.night ? 0.55f : 1.0f), 0.0f, 1.0f}, big);
     }
@@ -660,22 +697,22 @@ void GlesRenderer::draw(const Game& g, const Camera& cam, bool firstPerson, bool
 
     if (replay != nullptr) {
         if (auto j = replay->log->sample(replay->t)) {
-            putJet(j->pos, j->rot, Aircraft::sweepFor(j->speed), cam, std::max(1.0f, distance(j->pos, cam.pos) * 0.0042f));
+            putJet(g, j->pos, j->rot, Aircraft::sweepFor(j->speed), cam, true, std::max(1.0f, distance(j->pos, cam.pos) * 0.0042f));
         }
-        drawReplaySprites(*replay, cam, right, up);
+        drawReplaySprites(*replay, g, cam, right, up);
     } else {
         for (const auto& m : g.missiles) {
             put(missile_, m->pos, cam, Quat::fromTo({0, 0, -1}, normalize(m->vel)), {1, 1, 1, 1}, {1, 1, 0, 1}, 1.4f);
         }
         for (const auto& b : g.bombs) {
-            put(bomb_, b.pos, cam, Quat::fromTo({0, 0, -1}, normalize(b.vel)), {1, 1, 1, 1}, {1, 1, 0, 1}, 1.5f);
+            put(b.nuclear ? missile_ : bomb_, b.pos, cam, Quat::fromTo({0, 0, -1}, normalize(b.vel)), {1, 1, 1, 1}, {1, 1, 0, 1}, b.nuclear ? 1.6f : 1.5f);
         }
         if (g.jet.alive) {
             if (!firstPerson) {
                 if (g.jet.gear > 0.02f) {
                     put(gear_, g.jet.pos + g.jet.up() * ((1.0f - g.jet.gear) * 1.5f), cam, g.jet.rot);
                 }
-                putJet(g.jet.pos, g.jet.rot, g.jet.sweep, cam);
+                putJet(g, g.jet.pos, g.jet.rot, g.jet.sweep, cam, false);
                 if (g.jet.brake > 0.03f) {
                     Quat hinge = Quat::fromAngleAxis(-0.95f * g.jet.brake, xAxis);
                     for (float s : {-1.0f, 1.0f}) {
@@ -686,8 +723,19 @@ void GlesRenderer::draw(const Game& g, const Camera& cam, bool firstPerson, bool
                     {2.35f, -0.35f, 1.9f}, {-2.35f, -0.35f, 1.9f}, {2.35f, -0.35f, -0.6f}, {-2.35f, -0.35f, -0.6f},
                     {0.42f, -0.6f, 3.2f}, {-0.42f, -0.6f, 3.2f}, {0.42f, -0.6f, 0.0f}, {-0.42f, -0.6f, 0.0f}
                 };
-                for (int k = 0; k < std::min(g.bombsLeft, 8); ++k) {
-                    put(bomb_, g.jet.pos + g.jet.rot.act(slots[k]), cam, g.jet.rot);
+                if (airframeHasBay(g.jet.kind)) {
+                    if (g.bay > 0.1f && g.bombsLeft > 0) {
+                        put(g.strikeOn() ? missile_ : bomb_, g.jet.pos + g.jet.rot.act({0.0f, -0.5f - g.bay * 0.35f, 0.4f}), cam, g.jet.rot,
+                            {1, 1, 1, 1}, {1, 1, 0, 1}, g.strikeOn() ? 0.75f : 1.0f);
+                    }
+                } else if (g.strikeOn()) {
+                    if (g.bombsLeft > 0) {
+                        put(missile_, g.jet.pos + g.jet.rot.act({0.0f, -0.95f, 1.2f}), cam, g.jet.rot, {1, 1, 1, 1}, {1, 1, 0, 1}, 1.25f);
+                    }
+                } else {
+                    for (int k = 0; k < std::min(g.bombsLeft, 8); ++k) {
+                        put(bomb_, g.jet.pos + g.jet.rot.act(slots[k]), cam, g.jet.rot);
+                    }
                 }
             }
             float ground = g.terrain.surface(g.jet.pos);
@@ -718,7 +766,7 @@ void GlesRenderer::draw(const Game& g, const Camera& cam, bool firstPerson, bool
     glDisable(GL_BLEND);
     glUseProgram(postProg_);
     glUniform4f(pLoc_.light, theme_.sun.x, theme_.sun.y, theme_.sun.z, useDither ? 1.0f : 0.0f);
-    glUniform4f(pLoc_.cam, cam.pos.x, cam.pos.y, cam.pos.z, hitFlash);
+    glUniform4f(pLoc_.cam, cam.pos.x, cam.pos.y, cam.pos.z, flashVal);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, colorTex_);
     glBindSampler(0, 0);
@@ -761,7 +809,7 @@ void GlesRenderer::drawRain(const Camera& cam, const Game& g) {
     }
 }
 
-void GlesRenderer::drawReplaySprites(const ReplayView& r, const Camera& cam, const V3& right, const V3& up) {
+void GlesRenderer::drawReplaySprites(const ReplayView& r, const Game& g, const Camera& cam, const V3& right, const V3& up) {
     spriteScratch_.clear();
     const V3 z{0, 1, 0};
     const V2 o{0, 0};
@@ -785,6 +833,39 @@ void GlesRenderer::drawReplaySprites(const ReplayView& r, const Camera& cam, con
     };
 
     const auto& log = *r.log;
+    if (auto fb = log.fireball(r.t, r.linger)) {
+        V3 c = fb->pos - cam.pos;
+        constexpr int rows = 20, cols = 48;
+        float left = 1.0f - fb->fade;
+        auto ball = [&](int i, int k) -> std::pair<V3, V4> {
+            float a = static_cast<float>(i) / static_cast<float>(rows) * kPi;
+            float h = static_cast<float>(k % cols) / static_cast<float>(cols) * 2.0f * kPi;
+            V3 u{std::sin(a) * std::cos(h), std::cos(a), std::sin(a) * std::sin(h)};
+            V3 p = c + u * fb->radius;
+            float rim = 1.0f - std::fabs(dot(u, p / std::max(length(p), 1.0f)));
+            return {p, {1.0f, 0.62f + 0.3f * rim, 0.3f + 0.45f * rim, (0.13f + 0.5f * rim * rim * rim) * left}};
+        };
+        for (int i = 0; i < rows; ++i) {
+            for (int k = 0; k < cols; ++k) {
+                if (spriteScratch_.size() + 6 > kMaxSprites * 6) break;
+                auto q0 = ball(i, k), q1 = ball(i, k + 1), q2 = ball(i + 1, k + 1), q3 = ball(i + 1, k);
+                Vertex v[4] = {Vertex(q0.first, z, o, q0.second, Tex::Plain), Vertex(q1.first, z, o, q1.second, Tex::Plain),
+                               Vertex(q2.first, z, o, q2.second, Tex::Plain), Vertex(q3.first, z, o, q3.second, Tex::Plain)};
+                static const int idx[6] = {0, 1, 2, 0, 2, 3};
+                for (int j : idx) spriteScratch_.push_back(v[j]);
+            }
+        }
+        std::vector<V3> ring;
+        ring.reserve(97);
+        for (int k = 0; k <= 96; ++k) {
+            float h = static_cast<float>(k) / 96.0f * 2.0f * kPi;
+            float x = fb->pos.x + std::cos(h) * fb->radius;
+            float w = fb->pos.z + std::sin(h) * fb->radius;
+            ring.push_back({x, g.terrain.surface(x, w) + 40.0f, w});
+        }
+        ribbon(ring, 0.0022f, {1.0f, 0.95f, 0.8f, 0.9f * left});
+    }
+
     int last = std::min(static_cast<int>(r.t / FlightLog::kJetStep), static_cast<int>(log.jet.size()) - 1);
     if (last > 0) {
         int step = std::max(2, last / 1300);
@@ -824,6 +905,18 @@ void GlesRenderer::drawReplaySprites(const ReplayView& r, const Camera& cam, con
         float s = std::max(b.size, length(q) * big) * (0.5f + f);
         V3 a = right * s, u = up * s;
         four(q - a + u, q + a + u, q + a - u, q - a - u, {1.0f, 0.75f, 0.4f, 1.0f - f}, Tex::Fire, true);
+    }
+    for (const auto& s : log.gunfire(r.t)) {
+        if (spriteScratch_.size() + 6 > kMaxSprites * 6) break;
+        if (s.pos.y <= g.terrain.surface(s.pos)) continue;
+        V3 q = s.pos - cam.pos;
+        V3 back = q - s.vel * std::min(s.age, 0.045f * r.linger);
+        V3 side = cross(back - q, q);
+        float l = length(side);
+        if (l <= 1e-3f) continue;
+        V3 w = side / l * 0.0011f;
+        four(q - w * length(q), q + w * length(q), back + w * length(back), back - w * length(back),
+             s.orange ? V4{1.0f, 0.55f, 0.12f, 1.0f} : V4{1.0f, 0.9f, 0.35f, 1.0f});
     }
 
     if (spriteScratch_.empty()) return;
@@ -884,12 +977,18 @@ void GlesRenderer::drawSprites(const Game& g, const Camera& cam, const V3& r, co
         float s = std::max(2.4f, distance(m->pos, cam.pos) * 0.007f) * flick;
         fire.push_back({m->pos - normalize(m->vel) * 4.5f, s, {1.0f, 0.8f, 0.45f, 1.0f}, Tex::Fire});
     }
+    for (const auto& b : g.bombs) {
+        if (!b.nuclear || b.age <= 0.45f) continue;
+        fire.push_back({b.pos - normalize(b.vel) * 5.5f, std::max(3.4f, distance(b.pos, cam.pos) * 0.009f) * flick,
+                        {1.0f, 0.85f, 0.55f, 1.0f}, Tex::Fire});
+    }
     if (g.jet.alive && !fp) {
         bool ab = g.jet.afterburner();
+        bool isGhost = (g.jet.kind == Airframe::Ghost);
         V3 back = -g.jet.fwd();
-        V3 tail = g.jet.pos + back * 8.1f;
+        V3 tail = g.jet.pos + back * (isGhost ? 8.5f : 8.1f);
         for (float s : {-1.0f, 1.0f}) {
-            V3 noz = tail + g.jet.right() * (s * 1.45f) - g.jet.up() * 0.16f;
+            V3 noz = tail + g.jet.right() * (s * (isGhost ? 0.75f : 1.45f)) + g.jet.up() * (isGhost ? 0.04f : -0.16f);
             if (ab) {
                 for (int k = 0; k < 5; ++k) {
                     fire.push_back({noz + back * (static_cast<float>(k) * 0.95f),
@@ -937,7 +1036,7 @@ void GlesRenderer::drawSprites(const Game& g, const Camera& cam, const V3& r, co
     }
 
     float toBase = flatLength(Airbase::center() - cam.pos);
-    if (toBase < std::min(9000.0f, theme_.fogEnd)) {
+    if (!g.survival && toBase < std::min(9000.0f, theme_.fogEnd)) {
         auto lamp = [&](float x, float z, const V4& c) {
             V3 p = Airbase::center() + V3{x, 1.4f, z};
             fire.push_back({p, std::max(0.5f, distance(p, cam.pos) * 0.0016f), c, Tex::Plain});
@@ -951,6 +1050,50 @@ void GlesRenderer::drawSprites(const Game& g, const Camera& cam, const V3& r, co
             for (int k = 0; k < 5; ++k) {
                 lamp(static_cast<float>(k - 2) * 12.0f, e * (Airbase::kHalfLength + 6.0f), {0.3f, 1.0f, 0.45f, 0.95f});
             }
+        }
+    }
+
+    // Nuclear mushroom cloud
+    for (const auto& s : g.shocks) {
+        if (!s.nuclear) continue;
+        float t = g.time - s.born;
+        float fade = clampf(1.0f - (t - 70.0f) / 40.0f, 0.0f, 1.0f);
+        if (fade <= 0.0f) continue;
+        float rise = 1.0f - std::exp(-t / 11.0f);
+        float top = 160.0f + 1900.0f * rise;
+        float cap = 260.0f + 620.0f * rise;
+        float heat = std::exp(-t / 5.0f);
+        RNG mr(4711);
+        auto addPuff = [&](const V3& o, float size, float hot) {
+            V3 p = s.pos + o;
+            float glow = clampf(hot * heat * 1.6f, 0.0f, 1.0f);
+            float shade = 0.5f + 0.25f * clampf(o.y / std::max(top, 1.0f), 0.0f, 1.0f) + mr.f(-0.06f, 0.06f);
+            V3 col = mix({shade, shade * 0.93f, shade * 0.86f}, {1.0f, 0.55f, 0.2f}, glow);
+            smoke.push_back({distance(p, cam.pos), p, size, V4(col, 0.9f * fade)});
+            if (glow > 0.04f) fire.push_back({p, size * 1.05f, {1.0f, 0.62f, 0.28f, glow * 0.75f}, Tex::Fire});
+        };
+        for (int k = 0; k < 46; ++k) {
+            float a = mr.f(0.0f, 2.0f * kPi);
+            float roll = mr.f(0.0f, 2.0f * kPi) + t * 0.35f;
+            float ring = cap * 0.62f;
+            float out = ring * (k < 14 ? mr.f(0.0f, 0.7f) : 1.0f) + std::cos(roll) * cap * 0.3f;
+            addPuff({std::cos(a) * out, top + std::sin(roll) * cap * 0.3f + (k < 14 ? cap * 0.2f : 0.0f), std::sin(a) * out},
+                    cap * mr.f(0.3f, 0.44f), 1.0f);
+        }
+        for (int k = 0; k < 22; ++k) {
+            float f = static_cast<float>(k) / 22.0f;
+            float a = mr.f(0.0f, 2.0f * kPi);
+            float omf = 1.0f - f;
+            float w = cap * (0.16f + 0.12f * omf * omf * omf);
+            addPuff({std::cos(a) * w * 0.5f, top * f, std::sin(a) * w * 0.5f}, w * mr.f(1.0f, 1.4f), 0.7f);
+        }
+        for (int k = 0; k < 20; ++k) {
+            float a = mr.f(0.0f, 2.0f * kPi);
+            float d = (300.0f + 900.0f * rise) * mr.f(0.4f, 1.0f);
+            addPuff({std::cos(a) * d, 60.0f + 40.0f * rise, std::sin(a) * d}, 170.0f + 130.0f * rise, 0.4f);
+        }
+        if (t < 6.0f) {
+            fire.push_back({s.pos + V3{0.0f, top * 0.7f, 0.0f}, 1500.0f * std::exp(-t / 1.6f), {1.0f, 0.9f, 0.7f, 1.0f}, Tex::Fire});
         }
     }
 
@@ -969,6 +1112,48 @@ void GlesRenderer::drawSprites(const Game& g, const Camera& cam, const V3& r, co
         static const int idx[6] = {0, 1, 2, 0, 2, 3};
         for (int i : idx) spriteScratch_.push_back(v[i]);
     };
+
+    // Shockwaves
+    for (const auto& s : g.shocks) {
+        if (g.time - s.born >= s.life()) continue;
+        float age = std::max(0.0f, g.time - s.born) / s.life();
+        float R = s.radius(g.time);
+        float fade = std::pow(std::max(0.0f, 1.0f - age), s.nuclear ? 0.5f : 1.2f);
+        int parts = s.nuclear ? 96 : 40;
+        float wide = s.nuclear ? std::min(R * 0.35f, 900.0f) : std::max(6.0f, R * 0.4f);
+        float wall = s.nuclear ? 190.0f : 9.0f;
+        V4 dust{0.93f, 0.88f, 0.78f, (s.nuclear ? 0.95f : 0.85f) * fade};
+        V4 none{dust.x, dust.y, dust.z, 0.0f};
+        auto mix4 = [](const V4& a, const V4& b, float t) -> V4 {
+            return {lerpf(a.x, b.x, t), lerpf(a.y, b.y, t), lerpf(a.z, b.z, t), lerpf(a.w, b.w, t)};
+        };
+        auto at = [&](int k, float rad, float upOff) -> V3 {
+            float a = static_cast<float>(k % parts) / static_cast<float>(parts) * 2.0f * kPi;
+            float x = s.pos.x + std::cos(a) * rad;
+            float z = s.pos.z + std::sin(a) * rad;
+            return V3{x, g.terrain.surface(x, z) + 1.5f + upOff, z} - cam.pos;
+        };
+        auto strip = [&](float r0, float u0, const V4& c0, float r1, float u1, const V4& c1) {
+            const V3 zn{0, 1, 0};
+            const V2 uv0{0, 0};
+            V3 a = at(0, r0, u0), b = at(0, r1, u1);
+            for (int k = 1; k <= parts; ++k) {
+                if (spriteScratch_.size() + 6 > kMaxSprites * 6) break;
+                V3 c = at(k, r0, u0), d = at(k, r1, u1);
+                Vertex v[4] = {Vertex(a, zn, uv0, c0, Tex::Plain), Vertex(b, zn, uv0, c1, Tex::Plain),
+                               Vertex(d, zn, uv0, c1, Tex::Plain), Vertex(c, zn, uv0, c0, Tex::Plain)};
+                static const int idx[6] = {0, 1, 2, 0, 2, 3};
+                for (int i : idx) spriteScratch_.push_back(v[i]);
+                a = c; b = d;
+            }
+        };
+        for (int k = 0; k < 3; ++k) {
+            float f = static_cast<float>(k) / 3.0f;
+            float h = static_cast<float>(k + 1) / 3.0f;
+            strip(R - wide * (1.0f - f), 0.0f, mix4(none, dust, f), R - wide * (1.0f - h), 0.0f, mix4(none, dust, h));
+        }
+        strip(R, 0.0f, dust, R + wall * 0.3f, wall, none);
+    }
 
     for (const auto& tr : g.trails) {
         std::vector<Trail::Point> pts = tr->points;

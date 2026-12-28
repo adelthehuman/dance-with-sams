@@ -1,11 +1,13 @@
 #pragma once
 
 #include <optional>
+#include <vector>
 #include <utility>
 #include <algorithm>
 #include "math.hpp"
 #include "aircraft.hpp"
 #include "terrain.hpp"
+#include "acoustics.hpp"
 
 namespace dws {
 
@@ -16,89 +18,89 @@ struct Round {
     bool orange = false;
 };
 
-struct Shell {
-    V3 pos;
-    float timer = 0.0f;
-};
-
-class AAGun {
+// Close-in weapon system: a radar-aimed rotary cannon.
+class CIWS {
 public:
-    static constexpr float kMuzzle = 950.0f;
-    static constexpr float kShellSpeed = 650.0f;
-    static constexpr float kFlakRange = 4600.0f;
-    static constexpr float kFlakFloor = 550.0f;
-    static constexpr float kFlakCeiling = 4200.0f;
+    static constexpr float kMuzzle = 1050.0f;
+    static constexpr float kRate = 40.0f;
+    static constexpr float kDamage = 0.15f;
+    static constexpr float kSpread = 0.0016f;
+    static constexpr float kRoundLife = 4.2f;
+
+    struct Burst { float from, to; };
+    struct Heard { float level, pitch, far; };
 
     V3 pos;
     std::optional<int> mount;
     bool dead = false;
     V3 aim{0.0f, 0.5f, -1.0f};
+    bool firing = false;
+    std::vector<Burst> bursts;
 
-    AAGun(const V3& pos_, std::optional<int> mount_, float wait)
-        : pos(pos_), mount(mount_), pause_(wait), nextShell_(wait + 1.0f) {}
+    CIWS(const V3& pos_, std::optional<int> mount_, float wait)
+        : pos(pos_), mount(mount_), pause_(wait) {}
 
-    V3 muzzlePos() const { return pos + V3{0.0f, 2.4f, 0.0f}; }
+    V3 muzzlePos() const { return pos + V3{0.0f, 3.2f, 0.0f}; }
 
-    struct Shot {
-        std::optional<Round> round;
-        std::optional<Shell> shell;
-    };
-
-    Shot step(float dt, const Aircraft& jet, const Terrain& terrain, float range, RNG& rng) {
-        if (dead || !jet.alive || jet.onGround) return {};
+    std::optional<Round> step(float dt, const Aircraft& jet, const Terrain& terrain, float range, RNG& rng) {
+        clock_ += dt;
+        firing = false;
+        if (dead || !jet.alive || jet.onGround) return std::nullopt;
         V3 mp = muzzlePos();
         V3 d = jet.pos - mp;
         float dist = length(d);
-        if (dist >= kFlakRange + 600.0f) {
+        if (dist >= range * 1.5f) {
             seenVel_ = jet.vel;
-            return {};
+            return std::nullopt;
         }
-        seenVel_ += (jet.vel - seenVel_) * std::min(1.0f, dt / 0.6f);
+        seenVel_ += (jet.vel - seenVel_) * std::min(1.0f, dt / 0.5f);
         look_ -= dt;
         if (look_ <= 0.0f) {
             look_ = 0.25f;
             visible_ = terrain.lineOfSight(mp, jet.pos);
         }
-        if (!visible_) return {};
+        if (!visible_) return std::nullopt;
 
         float t = dist / kMuzzle;
         for (int k = 0; k < 2; ++k) {
             t = length(d + seenVel_ * t) / kMuzzle;
         }
         aim = normalize(d + seenVel_ * t + V3{0.0f, 0.5f * kGravity * t * t, 0.0f});
-
-        float height = jet.pos.y - terrain.surface(jet.pos);
-        Shot out;
-        if (dist < range && height < 1100.0f) {
-            if (burst_ > 0.0f) {
-                burst_ -= dt;
-                nextRound_ -= dt;
-                if (nextRound_ <= 0.0f) {
-                    nextRound_ = 0.283f;
-                    count_ += 1;
-                    constexpr float e = 0.013f;
-                    V3 dir = normalize(aim + V3{rng.f(-e, e), rng.f(-e, e), rng.f(-e, e)});
-                    out.round = Round{mp + dir * 4.0f, dir * kMuzzle, 0.0f, (count_ % 2) == 0};
-                }
-                if (burst_ <= 0.0f) {
-                    pause_ = rng.f(1.6f, 3.2f);
-                }
-            } else {
-                pause_ -= dt;
-                if (pause_ <= 0.0f) {
-                    burst_ = rng.f(0.8f, 1.5f);
-                }
+        if (burst_ <= 0.0f && dist >= range) return std::nullopt;
+        if (burst_ <= 0.0f) {
+            pause_ -= dt;
+            if (pause_ <= 0.0f) {
+                burst_ = rng.f(0.7f, 1.2f);
+                pause_ = rng.f(2.0f, 3.6f);
+                bursts.push_back({clock_, clock_});
+                if (bursts.size() > 4) bursts.erase(bursts.begin());
             }
+            return std::nullopt;
         }
-        nextShell_ -= dt;
-        if (nextShell_ <= 0.0f && dist < kFlakRange && height > kFlakFloor && height < kFlakCeiling) {
-            nextShell_ = rng.f(1.5f, 2.7f);
-            float ft = dist / kShellSpeed;
-            float e = 24.0f + ft * 11.0f;
-            V3 p = jet.pos + seenVel_ * ft + V3{rng.f(-e, e), rng.f(-e, e) * 0.7f, rng.f(-e, e)};
-            out.shell = Shell{p, ft};
+        burst_ -= dt;
+        nextRound_ -= dt;
+        firing = true;
+        if (!bursts.empty()) bursts.back().to = clock_;
+        if (nextRound_ > 0.0f) return std::nullopt;
+        nextRound_ += 1.0f / kRate;
+        count_ += 1;
+        if (nextRound_ < 0.0f) nextRound_ = 0.0f;
+        constexpr float e = kSpread;
+        V3 dir = normalize(aim + V3{rng.f(-e, e), rng.f(-e, e), rng.f(-e, e)});
+        return Round{mp + dir * 4.0f, dir * kMuzzle, 0.0f, (count_ % 3) != 0};
+    }
+
+    Heard heard(const Aircraft& jet) const {
+        V3 p = jet.pos;
+        float r = distance(p, pos);
+        float t = clock_ - r / Acoustics::kSpeed;
+        bool active = false;
+        for (const auto& b : bursts) {
+            if (b.from <= t && t <= b.to) { active = true; break; }
         }
-        return out;
+        if (!active) return {0.0f, 1.0f, r};
+        float nearVal = clampf(1.0f - r / 6000.0f, 0.0f, 1.0f);
+        return {nearVal * nearVal, Acoustics::doppler(pos, V3{}, p, jet.vel), r};
     }
 
 private:
@@ -106,8 +108,8 @@ private:
     float burst_ = 0.0f;
     float pause_ = 0.0f;
     float nextRound_ = 0.0f;
-    float nextShell_ = 0.0f;
     int count_ = 0;
+    float clock_ = 0.0f;
     bool visible_ = false;
     float look_ = 0.0f;
 };

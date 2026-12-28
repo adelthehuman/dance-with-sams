@@ -40,7 +40,7 @@ V2 ExternalInput::deadZone(const V2& v) {
     return (v / l) * std::min(1.0f, (l - dead) / (0.95f - dead));
 }
 
-bool ExternalInput::pollGamepad(float dt, Buttons& pad, V2& stick, float& rudder, float& power, ControlStyle& outKind) {
+bool ExternalInput::pollGamepad(float dt, Buttons& pad, V2& stick, V2& aim, float& rudder, float& power, ControlStyle& outKind) {
     probeCooldown_ -= dt;
     bool shouldProbe = (probeCooldown_ <= 0.0f);
     if (shouldProbe) probeCooldown_ = 1.0f;
@@ -64,6 +64,9 @@ bool ExternalInput::pollGamepad(float dt, Buttons& pad, V2& stick, float& rudder
         float lx = static_cast<float>(g.sThumbLX) / 32767.0f;
         float ly = static_cast<float>(g.sThumbLY) / 32767.0f;
         stick = deadZone({lx, -ly});
+        float dx = (pad.padRight ? 1.0f : 0.0f) - (pad.padLeft ? 1.0f : 0.0f);
+        float dy = (pad.padDown ? 1.0f : 0.0f) - (pad.padUp ? 1.0f : 0.0f);
+        aim = stick + V2{dx, dy};
         rudder = ((g.wButtons & XINPUT_GAMEPAD_RIGHT_SHOULDER) ? 1.0f : 0.0f)
                - ((g.wButtons & XINPUT_GAMEPAD_LEFT_SHOULDER) ? 1.0f : 0.0f);
         power = (static_cast<float>(g.bRightTrigger) - static_cast<float>(g.bLeftTrigger)) / 255.0f;
@@ -86,7 +89,6 @@ bool ExternalInput::pollGamepad(float dt, Buttons& pad, V2& stick, float& rudder
 
     if (!joyConnected_ && !shouldProbe) return false;
 
-    // Fallback: WinMM joystick (catches USB/BT DualSense, DualShock, Switch Pro when not using XInput)
     JOYINFOEX ji{};
     ji.dwSize = sizeof(ji);
     ji.dwFlags = JOY_RETURNALL;
@@ -108,10 +110,10 @@ bool ExternalInput::pollGamepad(float dt, Buttons& pad, V2& stick, float& rudder
         float ly = (static_cast<float>(ji.dwYpos) / 32767.5f) - 1.0f;
         stick = deadZone({lx, ly});
         if (outKind == ControlStyle::PlayStation) {
-            pad.left   = (ji.dwButtons & (1u << 0)) != 0; // Square
-            pad.bottom = (ji.dwButtons & (1u << 1)) != 0; // Cross
-            pad.right  = (ji.dwButtons & (1u << 2)) != 0; // Circle
-            pad.top    = (ji.dwButtons & (1u << 3)) != 0; // Triangle
+            pad.left   = (ji.dwButtons & (1u << 0)) != 0;
+            pad.bottom = (ji.dwButtons & (1u << 1)) != 0;
+            pad.right  = (ji.dwButtons & (1u << 2)) != 0;
+            pad.top    = (ji.dwButtons & (1u << 3)) != 0;
             rudder = ((ji.dwButtons & (1u << 5)) ? 1.0f : 0.0f) - ((ji.dwButtons & (1u << 4)) ? 1.0f : 0.0f);
             pad.menu = (ji.dwButtons & (1u << 9)) != 0;
             float l2 = (ji.dwButtons & (1u << 6)) ? 1.0f : 0.0f;
@@ -132,6 +134,9 @@ bool ExternalInput::pollGamepad(float dt, Buttons& pad, V2& stick, float& rudder
             pad.padDown  = (ji.dwPOV >= 13500 && ji.dwPOV <= 22500);
             pad.padLeft  = (ji.dwPOV >= 22500 && ji.dwPOV <= 31500);
         }
+        float dx = (pad.padRight ? 1.0f : 0.0f) - (pad.padLeft ? 1.0f : 0.0f);
+        float dy = (pad.padDown ? 1.0f : 0.0f) - (pad.padUp ? 1.0f : 0.0f);
+        aim = stick + V2{dx, dy};
         return true;
     }
     joyConnected_ = false;
@@ -142,13 +147,13 @@ ExternalInput::Frame ExternalInput::read(float dt, bool windowFocused) {
     Frame f;
     Buttons pad{}, key{};
     bool go = false;
-    V2 padStick{};
+    V2 padStick{}, aim{};
     float padRudder = 0.0f, padPower = 0.0f, keyRudder = 0.0f, keyPower = 0.0f;
     bool keysUsed = false;
 
     if (windowFocused) {
         ControlStyle padKind = ControlStyle::Xbox;
-        if (pollGamepad(dt, pad, padStick, padRudder, padPower, padKind)) {
+        if (pollGamepad(dt, pad, padStick, aim, padRudder, padPower, padKind)) {
             if (pad != oldPad_ || length(padStick) > 0.2f || padRudder != 0.0f || std::fabs(padPower) > 0.1f) {
                 style_ = padKind;
             }
@@ -164,32 +169,49 @@ ExternalInput::Frame ExternalInput::read(float dt, bool windowFocused) {
                    || ((GetAsyncKeyState(VK_RWIN) & 0x8000) != 0)
                    || ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0);
         if (!sysMod) {
-            float wx = (isDown('D') ? 1.0f : 0.0f) - (isDown('A') ? 1.0f : 0.0f);
-            float wy = (isDown('S') ? 1.0f : 0.0f) - (isDown('W') ? 1.0f : 0.0f);
+            std::unordered_set<int> held;
+            for (int vk = 'A'; vk <= 'Z'; ++vk) {
+                if (isDown(vk)) held.insert(vk);
+            }
+            if (typing) {
+                for (int vk = 'A'; vk <= 'Z'; ++vk) {
+                    if (held.count(vk) && !oldLetters_.count(vk)) {
+                        f.typed.push_back(static_cast<char>(vk));
+                    }
+                }
+            }
+            oldLetters_ = std::move(held);
+
+            float wx = typing ? 0.0f : ((isDown('D') ? 1.0f : 0.0f) - (isDown('A') ? 1.0f : 0.0f));
+            float wy = typing ? 0.0f : ((isDown('S') ? 1.0f : 0.0f) - (isDown('W') ? 1.0f : 0.0f));
             keys_.step(dt, wx, wy);
             keyRudder = (isDown(VK_RIGHT) ? 1.0f : 0.0f) - (isDown(VK_LEFT) ? 1.0f : 0.0f);
             keyPower  = (isDown(VK_UP) ? 1.0f : 0.0f) - (isDown(VK_DOWN) ? 1.0f : 0.0f);
+            aim += V2{wx + keyRudder, wy - keyPower};
             key.right    = isDown(VK_SPACE);
             key.bottom   = isDown(VK_SHIFT) || isDown(VK_LSHIFT) || isDown(VK_RSHIFT);
-            key.left     = isDown('M');
-            key.top      = isDown('C');
-            key.menu     = isDown(VK_ESCAPE) || isDown('P');
+            key.left     = !typing && isDown('M');
+            key.top      = !typing && isDown('C');
+            key.menu     = typing ? (isDown(VK_ESCAPE) || isDown(VK_BACK)) : (isDown(VK_ESCAPE) || isDown('P'));
             key.padLeft  = isDown(VK_LEFT);
             key.padRight = isDown(VK_RIGHT);
             key.padUp    = isDown(VK_UP);
             key.padDown  = isDown(VK_DOWN);
             go           = isDown(VK_RETURN);
-            keysUsed = wx != 0.0f || wy != 0.0f || keyRudder != 0.0f || keyPower != 0.0f || go || key != Buttons{};
+            keysUsed = wx != 0.0f || wy != 0.0f || keyRudder != 0.0f || keyPower != 0.0f || go || !f.typed.empty() || key != Buttons{};
         } else {
             keys_.centre();
+            oldLetters_.clear();
         }
     } else {
         keys_.centre();
+        oldLetters_.clear();
     }
     tapped_.clear();
     if (keysUsed) style_ = ControlStyle::Keyboard;
 
     f.style = style_;
+    f.menu = clamp(aim, V2{-1.0f, -1.0f}, V2{1.0f, 1.0f});
     f.stick = clamp(padStick + V2{keys_.x, keys_.y}, V2{-1.0f, -1.0f}, V2{1.0f, 1.0f});
     f.rudder = clampf(padRudder + keyRudder, -1.0f, 1.0f);
     f.power = clampf(padPower + keyPower, -1.0f, 1.0f);

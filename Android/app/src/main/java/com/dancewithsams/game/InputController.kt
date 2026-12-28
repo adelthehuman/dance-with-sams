@@ -11,13 +11,15 @@ import kotlin.math.sqrt
 enum class ControlStyle(
     val bomb: String, val chaff: String, val map: String, val camera: String,
     val rudderL: String, val rudderR: String, val power: String,
-    val steer: String, val go: String, val back: String, val pause: String
+    val steer: String, val move: String, val go: String, val back: String, val pause: String
 ) {
-    TOUCH("", "", "", "", "", "", "", "", "", "", ""),
-    KEYBOARD("SPACE", "SHIFT", "M", "C", "LEFT", "RIGHT", "UP / DOWN", "WASD", "RETURN", "ESC", "ESC"),
-    XBOX("B", "A", "X", "Y", "LB", "RB", "LT / RT", "LEFT STICK", "A", "B", "MENU"),
-    PLAYSTATION("\u25CB", "\u2715", "\u25A1", "\u25B3", "L1", "R1", "L2 / R2", "LEFT STICK", "\u2715", "\u25CB", "OPTIONS"),
-    NINTENDO("A", "B", "Y", "X", "L", "R", "ZL / ZR", "LEFT STICK", "B", "A", "+")
+    TOUCH("", "", "", "", "", "", "", "", "", "", "", ""),
+    KEYBOARD("SPACE", "SHIFT", "M", "C", "LEFT", "RIGHT", "UP / DOWN", "WASD", "ARROWS", "RETURN", "ESC", "ESC"),
+    XBOX("B", "A", "X", "Y", "LB", "RB", "LT / RT", "LEFT STICK", "STICK / D-PAD", "A", "B", "MENU"),
+    PLAYSTATION("\u25CB", "\u2715", "\u25A1", "\u25B3", "L1", "R1", "L2 / R2", "LEFT STICK", "STICK / D-PAD", "\u2715", "\u25CB", "OPTIONS"),
+    NINTENDO("A", "B", "Y", "X", "L", "R", "ZL / ZR", "LEFT STICK", "STICK / D-PAD", "B", "A", "+");
+
+    val isPad: Boolean get() = this == XBOX || this == PLAYSTATION || this == NINTENDO
 }
 
 class InputController {
@@ -32,17 +34,23 @@ class InputController {
         var style: ControlStyle = ControlStyle.TOUCH,
         var stickX: Float = 0f, var stickY: Float = 0f,
         var rudder: Float = 0f, var power: Float = 0f,
+        var menuX: Float = 0f, var menuY: Float = 0f,
         var pressed: Buttons = Buttons(),
-        var go: Boolean = false, var back: Boolean = false
+        var go: Boolean = false, var back: Boolean = false,
+        var typed: List<Char> = emptyList(),
+        var backspace: Boolean = false
     )
 
     var style: ControlStyle = ControlStyle.TOUCH
         private set
+    @Volatile var typing: Boolean = false
 
     private var kx = 0f
     private var ky = 0f
     private val heldKeys = HashSet<Int>()
     private val tappedKeys = HashSet<Int>()
+    private val typedChars = ArrayList<Char>()
+    private var backspaced = false
 
     private var padStickX = 0f
     private var padStickY = 0f
@@ -63,6 +71,7 @@ class InputController {
     fun reset() {
         kx = 0f; ky = 0f
         tappedKeys.clear()
+        synchronized(typedChars) { typedChars.clear(); backspaced = false }
     }
 
     fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -74,6 +83,19 @@ class InputController {
             heldPadButtons.add(keyCode)
             style = lastPadStyle
             return isHandledGamepadKey(keyCode)
+        }
+        if (typing) {
+            if (keyCode in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z) {
+                val ch = ('A'.code + (keyCode - KeyEvent.KEYCODE_A)).toChar()
+                synchronized(typedChars) { typedChars.add(ch) }
+                style = ControlStyle.KEYBOARD
+                return true
+            }
+            if (keyCode == KeyEvent.KEYCODE_DEL) {
+                synchronized(typedChars) { backspaced = true }
+                style = ControlStyle.KEYBOARD
+                return true
+            }
         }
         if (isHandledKeyboardKey(keyCode)) {
             heldKeys.add(keyCode)
@@ -138,18 +160,18 @@ class InputController {
             (if (heldPadButtons.contains(KeyEvent.KEYCODE_BUTTON_L1)) 1f else 0f)
 
         fun on(vararg codes: Int): Boolean = codes.any { heldKeys.contains(it) || tappedKeys.contains(it) }
-        val wx = (if (on(KeyEvent.KEYCODE_D)) 1f else 0f) - (if (on(KeyEvent.KEYCODE_A)) 1f else 0f)
-        val wy = (if (on(KeyEvent.KEYCODE_S)) 1f else 0f) - (if (on(KeyEvent.KEYCODE_W)) 1f else 0f)
+        val wx = if (typing) 0f else ((if (on(KeyEvent.KEYCODE_D)) 1f else 0f) - (if (on(KeyEvent.KEYCODE_A)) 1f else 0f))
+        val wy = if (typing) 0f else ((if (on(KeyEvent.KEYCODE_S)) 1f else 0f) - (if (on(KeyEvent.KEYCODE_W)) 1f else 0f))
         kx = moveKeyStick(kx, wx, dt)
         ky = moveKeyStick(ky, wy, dt)
         val keyRudder = (if (on(KeyEvent.KEYCODE_DPAD_RIGHT)) 1f else 0f) - (if (on(KeyEvent.KEYCODE_DPAD_LEFT)) 1f else 0f)
         val keyPower = (if (on(KeyEvent.KEYCODE_DPAD_UP)) 1f else 0f) - (if (on(KeyEvent.KEYCODE_DPAD_DOWN)) 1f else 0f)
         val key = Buttons(
-            bottom = on(KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.KEYCODE_SHIFT_RIGHT),
-            right = on(KeyEvent.KEYCODE_SPACE),
-            left = on(KeyEvent.KEYCODE_M),
-            top = on(KeyEvent.KEYCODE_C),
-            menu = on(KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_P),
+            bottom = !typing && on(KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.KEYCODE_SHIFT_RIGHT),
+            right = !typing && on(KeyEvent.KEYCODE_SPACE),
+            left = !typing && on(KeyEvent.KEYCODE_M),
+            top = !typing && on(KeyEvent.KEYCODE_C),
+            menu = on(KeyEvent.KEYCODE_ESCAPE) || (!typing && on(KeyEvent.KEYCODE_P)),
             padLeft = on(KeyEvent.KEYCODE_DPAD_LEFT),
             padRight = on(KeyEvent.KEYCODE_DPAD_RIGHT),
             padUp = on(KeyEvent.KEYCODE_DPAD_UP),
@@ -158,6 +180,20 @@ class InputController {
         val goKey = on(KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER)
         tappedKeys.clear()
 
+        val chars: List<Char>
+        val bs: Boolean
+        synchronized(typedChars) {
+            chars = if (typedChars.isEmpty()) emptyList() else ArrayList(typedChars)
+            typedChars.clear()
+            bs = backspaced
+            backspaced = false
+        }
+
+        val dpadMenuX = (if (pad.padRight || key.padRight) 1f else 0f) - (if (pad.padLeft || key.padLeft) 1f else 0f)
+        val dpadMenuY = (if (pad.padDown || key.padDown) 1f else 0f) - (if (pad.padUp || key.padUp) 1f else 0f)
+        val menuX = (padStickX + dpadMenuX + wx).coerceIn(-1f, 1f)
+        val menuY = (padStickY + dpadMenuY + wy).coerceIn(-1f, 1f)
+
         fun edge(pn: Boolean, po: Boolean, kn: Boolean, ko: Boolean) = (pn && !po) || (kn && !ko)
         val f = Frame(
             style = style,
@@ -165,6 +201,8 @@ class InputController {
             stickY = (padStickY + ky).coerceIn(-1f, 1f),
             rudder = (padRudder + keyRudder).coerceIn(-1f, 1f),
             power = (padPower + keyPower).coerceIn(-1f, 1f),
+            menuX = menuX,
+            menuY = menuY,
             pressed = Buttons(
                 bottom = edge(pad.bottom, oldPad.bottom, key.bottom, oldKey.bottom),
                 right = edge(pad.right, oldPad.right, key.right, oldKey.right),
@@ -177,7 +215,9 @@ class InputController {
                 padDown = edge(pad.padDown, oldPad.padDown, key.padDown, oldKey.padDown)
             ),
             go = (goKey && !oldGo) || (pad.bottom && !oldPad.bottom),
-            back = (key.menu && !oldKey.menu) || (pad.right && !oldPad.right)
+            back = (key.menu && !oldKey.menu) || (pad.right && !oldPad.right),
+            typed = chars,
+            backspace = bs
         )
         oldPad = pad
         oldKey = key

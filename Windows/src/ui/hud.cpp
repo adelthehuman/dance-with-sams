@@ -49,6 +49,22 @@ std::string formatClock(float t) {
     return buf;
 }
 
+std::string formatNm(float m) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%.1f NM", m / 1852.0f);
+    return buf;
+}
+
+std::string toGoNm(const Game& game, int idx) {
+    float rem = 0.0f;
+    if (idx >= 0 && idx < static_cast<int>(game.structures.size()) && game.structures[idx].route) {
+        rem = game.structures[idx].route->toGo(game.time);
+    }
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%.1f", rem / 1852.0f);
+    return buf;
+}
+
 bool containsPt(float px, float py, float x, float y, float w, float h) {
     return px >= x && px <= x + w && py >= y && py <= y + h;
 }
@@ -141,7 +157,7 @@ void HudAndUI::onResize(ID3D11Texture2D* backBuffer, int backW, int backH) {
 
     hudZoom_ = std::max(1.0f, std::floor(std::min(static_cast<float>(backH_) / 430.0f, static_cast<float>(backW_) / 740.0f) * 2.0f) * 0.5f);
     uiScale_ = std::max(1.0f, std::min(static_cast<float>(backH_) / 430.0f, static_cast<float>(backW_) / 740.0f));
-    hudTex_.Reset(); hudSRV_.Reset(); hudRT_.Reset(); hudBrush_.Reset();
+    hudTex_.Reset(); hudSRV_.Reset(); hudRT_.Reset(); hudBrush_.Reset(); hudClipLayer_.Reset();
 }
 
 void HudAndUI::ensureHudTarget(bool sharp) {
@@ -152,7 +168,7 @@ void HudAndUI::ensureHudTarget(bool sharp) {
     hudTexW_ = wantW;
     hudTexH_ = wantH;
     hudSharp_ = sharp;
-    hudTex_.Reset(); hudSRV_.Reset(); hudRT_.Reset(); hudBrush_.Reset();
+    hudTex_.Reset(); hudSRV_.Reset(); hudRT_.Reset(); hudBrush_.Reset(); hudClipLayer_.Reset();
 
     D3D11_TEXTURE2D_DESC td{};
     td.Width = static_cast<UINT>(wantW);
@@ -174,6 +190,7 @@ void HudAndUI::ensureHudTarget(bool sharp) {
             96.0f, 96.0f);
         if (SUCCEEDED(d2dFactory_->CreateDxgiSurfaceRenderTarget(surf.Get(), &props, hudRT_.GetAddressOf()))) {
             hudRT_->CreateSolidColorBrush(kWhite, hudBrush_.GetAddressOf());
+            hudRT_->CreateLayer(nullptr, hudClipLayer_.GetAddressOf());
         }
     }
 }
@@ -227,7 +244,6 @@ void HudAndUI::drawText(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, cons
     if (!rt || !brush || s.empty()) return;
     std::wstring ws = toWide(s);
     if (tracking > 0.0f) {
-        // Simple visual letter-spacing for MISSION XX title
         std::wstring spaced;
         for (size_t i = 0; i < ws.size(); ++i) {
             if (i > 0) spaced += L' ';
@@ -304,6 +320,8 @@ ID3D11ShaderResourceView* HudAndUI::renderHud(const GameModel& model, const Came
 
     if (model.screen == Screen::Replay && model.replay) {
         drawReplayLabels(model, cam, virtW, virtH);
+    } else if (model.screen == Screen::KillCam && model.killCam) {
+        drawKillLabels(model, cam, virtW, virtH);
     } else if (model.screen == Screen::Playing || model.screen == Screen::Paused) {
         auto lay = computeHudLayout(virtW, virtH);
         hudPauseScreen_ = {lay.pause.x * hudZoom_, lay.pause.y * hudZoom_, lay.pause.w * hudZoom_, lay.pause.h * hudZoom_};
@@ -322,6 +340,26 @@ ID3D11ShaderResourceView* HudAndUI::renderHud(const GameModel& model, const Came
 
     hudRT_->EndDraw();
     return hudSRV_.Get();
+}
+
+void HudAndUI::drawKillLabels(const GameModel& model, const Camera& cam, float w, float h) {
+    const KillCam& k = *model.killCam;
+    if (k.struck()) return;
+    auto n = cam.ndc(k.jet().pos - cam.pos);
+    if (!n) return;
+    D2D1_POINT_2F p = D2D1::Point2F(w * 0.5f + n->x * w * 0.5f, h * 0.5f - n->y * h * 0.5f);
+    float away = distance(k.jet().pos, k.launched() ? k.shot().pos : k.site->pos);
+    float size = clampf(9000.0f / std::max(distance(k.jet().pos, cam.pos), 1.0f), 9.0f, 60.0f);
+    constexpr float c = 5.0f;
+    const float dirs[4][2] = {{-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
+    for (auto& d : dirs) {
+        float qx = p.x + d[0] * size, qy = p.y + d[1] * size;
+        drawPolyline(hudRT_.Get(), hudBrush_.Get(), {
+            {qx - d[0] * c, qy}, {qx, qy}, {qx, qy - d[1] * c}
+        }, kGreen, 1.0f);
+    }
+    drawText(hudRT_.Get(), hudBrush_.Get(), "YOU", p.x, p.y - size - 9.0f, kGreen, 10.0f, 0.5f);
+    drawText(hudRT_.Get(), hudBrush_.Get(), formatNm(away), p.x, p.y + size + 9.0f, kGreen, 10.0f, 0.5f);
 }
 
 void HudAndUI::drawReplayLabels(const GameModel& model, const Camera& cam, float w, float h) {
@@ -344,7 +382,7 @@ void HudAndUI::drawReplayLabels(const GameModel& model, const Camera& cam, float
         if (!p) continue;
         auto it = log.gunLost.find(static_cast<int>(i));
         float lost = it != log.gunLost.end() ? it->second : std::numeric_limits<float>::infinity();
-        if (t < lost) drawText(hudRT_.Get(), hudBrush_.Get(), "AA", p->x, p->y, kOrange, 9.0f, 0.5f);
+        if (t < lost) drawText(hudRT_.Get(), hudBrush_.Get(), "CIWS", p->x, p->y, kOrange, 9.0f, 0.5f);
         else crossMark(*p, kDim);
     }
     for (size_t i = 0; i < r.game->sams.size(); ++i) {
@@ -374,8 +412,10 @@ void HudAndUI::drawReplayLabels(const GameModel& model, const Camera& cam, float
             crossMark(*p, kAmber);
         }
     }
-    if (auto p = project(Airbase::center())) {
-        drawText(hudRT_.Get(), hudBrush_.Get(), "BASE", p->x, p->y, kBlue, 11.0f, 0.5f);
+    if (!r.game->survival) {
+        if (auto p = project(Airbase::center())) {
+            drawText(hudRT_.Get(), hudBrush_.Get(), "BASE", p->x, p->y, kBlue, 11.0f, 0.5f);
+        }
     }
     if (t <= log.jetEnd() + 0.2f) {
         if (auto j = log.sample(t)) {
@@ -469,10 +509,16 @@ void HudAndUI::drawSymbology(const GameModel& model, const Camera& cam, float w,
         std::snprintf(buf, sizeof(buf), "DMG %d%%", static_cast<int>(100.0f - j.hp));
         drawText(hudRT_.Get(), hudBrush_.Get(), buf, cx - dx, cy + 34.0f, j.hp < 60.0f ? kRed : kAmber, 11.0f, 1.0f);
     }
+    if (airframeHasBay(j.kind)) {
+        bool up = game.bay > 0.0f;
+        D2D1_COLOR_F col = up ? ((static_cast<int>(game.time * 8.0f) % 2 == 0) ? kRed : kWhite) : kGreen;
+        drawText(hudRT_.Get(), hudBrush_.Get(), up ? "BAY OPEN" : "STEALTH",
+                 cx - dx, cy + (j.hp < 100.0f ? 49.0f : 34.0f), col, 11.0f, 1.0f);
+    }
 
     // Friendly base
     float toBase = flatLength(Airbase::center() - j.pos);
-    if (!j.onGround && (game.needsBase() || toBase < 9000.0f)) {
+    if (!j.onGround && !game.survival && (game.needsBase() || toBase < 9000.0f)) {
         V3 bw = Airbase::center() + V3{0, 8, 0};
         if (auto p = project(bw); p && inRect(*p, 30, 45)) {
             drawPolyline(hudRT_.Get(), hudBrush_.Get(), {
@@ -489,35 +535,94 @@ void HudAndUI::drawSymbology(const GameModel& model, const Camera& cam, float w,
         drawText(hudRT_.Get(), hudBrush_.Get(), a->speed + "  /  " + a->height, cx, h - 46.0f, a->good ? kGreen : kAmber, 13.0f, 0.5f, true);
     }
 
-    // Targets
+    // Targets (movers first so their label wins in clusters)
+    std::vector<int> targetIdx;
+    for (int i = 0; i < static_cast<int>(game.structures.size()); ++i) {
+        if (game.structures[i].primary && game.structures[i].alive()) targetIdx.push_back(i);
+    }
+    std::stable_sort(targetIdx.begin(), targetIdx.end(), [&](int a, int b) {
+        return game.structures[a].route.has_value() && !game.structures[b].route.has_value();
+    });
+
     bool shown = false;
     std::vector<V3> hidden;
     std::vector<D2D1_POINT_2F> labels;
-    for (const auto& s : game.structures) {
-        if (!s.primary || !s.alive()) continue;
+    for (int idx : targetIdx) {
+        const auto& s = game.structures[idx];
         V3 sPos = s.route.has_value() ? (s.prevPos + (s.pos - s.prevPos) * alpha) : s.pos;
         V3 tw = sPos + V3{0, s.half.y, 0};
+        bool moving = s.route.has_value();
+        bool strike = (s.kind == Structure::Kind::Plant);
         if (auto p = project(tw); p && inRect(*p, 30, 45)) {
             float r = clampf(26000.0f / std::max(distance(tw, cam.pos), 1.0f), 9.0f, 40.0f);
-            hudBrush_->SetColor(kAmber);
-            hudRT_->DrawRectangle(D2D1::RectF(p->x - r, p->y - r, p->x + r, p->y + r), hudBrush_.Get(), 1.0f);
+            hudBrush_->SetColor(strike ? kRed : kAmber);
+            hudRT_->DrawRectangle(D2D1::RectF(p->x - r, p->y - r, p->x + r, p->y + r), hudBrush_.Get(), strike ? 2.0f : 1.0f);
+            if (moving) {
+                if (auto q = project(tw + V3{std::sin(s.yaw), 0.0f, -std::cos(s.yaw)} * 120.0f)) {
+                    float l = std::max(std::hypot(q->x - p->x, q->y - p->y), 0.01f);
+                    float ux = (q->x - p->x) / l, uy = (q->y - p->y) / l;
+                    float o = r / std::max(std::fabs(ux), std::fabs(uy)) + 4.0f;
+                    float bx = p->x + ux * o, by = p->y + uy * o;
+                    ComPtr<ID2D1PathGeometry> geo;
+                    if (SUCCEEDED(d2dFactory_->CreatePathGeometry(geo.GetAddressOf()))) {
+                        ComPtr<ID2D1GeometrySink> sink;
+                        if (SUCCEEDED(geo->Open(sink.GetAddressOf()))) {
+                            sink->BeginFigure({bx + ux * 9.0f, by + uy * 9.0f}, D2D1_FIGURE_BEGIN_FILLED);
+                            sink->AddLine({bx - uy * 6.0f, by + ux * 6.0f});
+                            sink->AddLine({bx + uy * 6.0f, by - ux * 6.0f});
+                            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                            sink->Close();
+                            hudBrush_->SetColor(kAmber);
+                            hudRT_->FillGeometry(geo.Get(), hudBrush_.Get());
+                        }
+                    }
+                }
+            }
             bool farFromLabels = true;
             for (const auto& lp : labels) if (std::hypot(lp.x - p->x, lp.y - p->y) <= 26.0f) { farFromLabels = false; break; }
             if (farFromLabels) {
                 labels.push_back(*p);
-                std::snprintf(buf, sizeof(buf), "%.1f%s", flatLength(sPos - jPos) / 1852.0f, s.route ? " MOVING" : "");
-                drawText(hudRT_.Get(), hudBrush_.Get(), buf, p->x, p->y + r + 9.0f, kAmber, 11.0f, 0.5f);
+                const char* prefix = strike ? "STRIKE TARGET " : (moving ? (s.kind == Structure::Kind::Ship ? "SHIP " : "CONVOY ") : "");
+                std::snprintf(buf, sizeof(buf), "%s%.1f", prefix, flatLength(sPos - jPos) / 1852.0f);
+                drawText(hudRT_.Get(), hudBrush_.Get(), buf, p->x, p->y + r + (moving ? 17.0f : 9.0f),
+                         strike ? kRed : kAmber, 11.0f, 0.5f);
             }
             shown = true;
         } else {
             hidden.push_back(tw);
         }
     }
-    if (!shown && !hidden.empty()) {
+
+    auto movers = game.movers();
+    bool urgentArrowDrawn = false;
+    if (!movers.empty() && movers[0].left < 60.0f) {
+        V3 mw = game.structures[movers[0].index].pos;
+        for (const auto& hw : hidden) {
+            if (flatLength(hw - mw) < 1.0f) {
+                drawEdgeArrow(cam, mw, kRed, "DEST IN " + toGoNm(game, movers[0].index), w, h);
+                urgentArrowDrawn = true;
+                break;
+            }
+        }
+    }
+    if (!urgentArrowDrawn && !shown && !hidden.empty()) {
         auto best = *std::min_element(hidden.begin(), hidden.end(), [&](const V3& a, const V3& b) {
             return distance(a, j.pos) < distance(b, j.pos);
         });
-        drawEdgeArrow(cam, best, kAmber, "TGT", w, h);
+        drawEdgeArrow(cam, best, game.strikeOn() ? kRed : kAmber, game.strikeOn() ? "STRIKE" : "TGT", w, h);
+    }
+
+    for (const auto& m : movers) {
+        const auto& rt = game.structures[m.index].route;
+        if (!rt) continue;
+        V3 d = rt->end;
+        if (flatLength(d - j.pos) >= 7000.0f) continue;
+        if (auto p = project(d + V3{0, 60, 0}); p && inRect(*p, 30, 45)) {
+            drawPolyline(hudRT_.Get(), hudBrush_.Get(), {
+                {p->x - 5, p->y - 9}, {p->x + 5, p->y - 9}, {p->x, p->y}, {p->x - 5, p->y - 9}
+            }, kWhite);
+            drawText(hudRT_.Get(), hudBrush_.Get(), "DEST", p->x, p->y - 16.0f, kWhite, 9.0f, 0.5f);
+        }
     }
 
     if (game.egress() && !game.outcome.has_value()) {
@@ -536,8 +641,10 @@ void HudAndUI::drawSymbology(const GameModel& model, const Camera& cam, float w,
         drawText(hudRT_.Get(), hudBrush_.Get(), buf, cx, h - 24.0f, kAmber, 13.0f, 0.5f, true);
     }
 
+    drawStrikeCues(model, cam, w, h);
+
     // Bomb fall line and pipper
-    if (game.impactPoint && (game.bombLock.has_value() || (!game.egress() && !game.ils().has_value()))) {
+    if (game.impactPoint && (game.bombLock.has_value() || j.gear < 0.5f)) {
         if (auto p = project(*game.impactPoint)) {
             if (auto vn = cam.ndc(j.vel)) {
                 drawPolyline(hudRT_.Get(), hudBrush_.Get(), {screen(*vn), *p}, withAlpha(kGreen, 0.5f));
@@ -557,6 +664,107 @@ void HudAndUI::drawSymbology(const GameModel& model, const Camera& cam, float w,
             }
             if (hot) drawText(hudRT_.Get(), hudBrush_.Get(), wall ? "BLOCKED - GO STEEPER" : "RELEASE", p->x, p->y + 22.0f, col, 13.0f, 0.5f);
         }
+    }
+}
+
+void HudAndUI::drawStrikeCues(const GameModel& model, const Camera& cam, float w, float h) {
+    const Game& game = *model.game;
+    const Structure* s = game.strikeTarget();
+    if (game.outcome.has_value() || !s) return;
+
+    float x = w * 0.5f, y = h - 24.0f;
+    float d = flatLength(s->pos - game.jet.pos);
+    bool blink = (static_cast<int>(game.time * 5.0f) % 2) == 0;
+
+    if (auto cue = game.strikeCue()) {
+        switch (*cue) {
+            case StrikeCue::TooFar:
+                drawText(hudRT_.Get(), hudBrush_.Get(),
+                         "LOCK RANGE " + formatNm(airframeLockRange(game.jet.kind)) + "  -  NOW " + formatNm(d),
+                         x, y, kAmber, 13.0f, 0.5f, true);
+                break;
+            case StrikeCue::TurnIn:
+                drawText(hudRT_.Get(), hudBrush_.Get(), "POINT AT THE TARGET TO LOCK", x, y, kAmber, 13.0f, 0.5f, true);
+                break;
+            case StrikeCue::Locking:
+                drawText(hudRT_.Get(), hudBrush_.Get(), "LOCKING", x, y, kGreen, 14.0f, 0.5f, true);
+                break;
+            case StrikeCue::Ready:
+                drawText(hudRT_.Get(), hudBrush_.Get(), "LOCK  -  FIRE", x, y, blink ? kRed : kWhite, 18.0f, 0.5f, true);
+                break;
+            case StrikeCue::TooClose:
+                drawText(hudRT_.Get(), hudBrush_.Get(), "TOO CLOSE  -  TURN AWAY", x, y, kRed, 13.0f, 0.5f, true);
+                break;
+        }
+        drawSeekerBox(model, cam, s->pos + V3{0, s->half.y, 0}, w, h);
+    } else if (auto t = game.fuse()) {
+        bool safe = d > Game::kSafeRadius;
+        std::string msg = std::string(safe ? "KEEP GOING" : "RUN")
+                        + "  -  BLAST IN " + std::to_string(static_cast<int>(std::ceil(*t)))
+                        + "  -  " + formatNm(d) + " OF " + formatNm(Game::kSafeRadius);
+        drawText(hudRT_.Get(), hudBrush_.Get(), msg, x, y, safe ? kGreen : (blink ? kRed : kWhite), 14.0f, 0.5f, true);
+    } else {
+        const Shock* wv = nullptr;
+        for (auto it = game.shocks.rbegin(); it != game.shocks.rend(); ++it) {
+            if (it->nuclear && !it->reachedJet) { wv = &(*it); break; }
+        }
+        if (wv && game.time - wv->born < 25.0f) {
+            float gap = std::max(0.0f, distance(wv->pos, game.jet.pos) - wv->radius(game.time)) / 1852.0f;
+            float left = Game::kSafeRadius - distance(wv->pos, game.jet.pos);
+            char buf[96];
+            std::snprintf(buf, sizeof(buf), "SHOCKWAVE %.1f BEHIND  -  %s",
+                          gap, (left > 0.0f ? ("SAFE IN " + formatNm(left)) : std::string("CLEAR")).c_str());
+            drawText(hudRT_.Get(), hudBrush_.Get(), buf, x, y - 22.0f,
+                     left > 0.0f ? (blink ? kRed : kWhite) : kGreen, 13.0f, 0.5f, true);
+        }
+    }
+}
+
+void HudAndUI::drawSeekerBox(const GameModel& model, const Camera& cam, const V3& target, float w, float h) {
+    const Game& game = *model.game;
+    float k = game.seeker;
+    if (k <= 0.0f) return;
+
+    float cx = w * 0.5f, cy = h * 0.5f;
+    auto screen = [&](const V2& n) -> D2D1_POINT_2F { return D2D1::Point2F(cx + n.x * cx, cy - n.y * cy); };
+    auto qn = cam.ndc(target - cam.pos);
+    auto nn = cam.ndc(game.renderJetRot().act({0, 0, -1}));
+    if (!qn || !nn) return;
+    D2D1_POINT_2F q = screen(*qn), nose = screen(*nn);
+
+    bool locked = (k >= 1.0f);
+    float ease = k * k * (3.0f - 2.0f * k);
+    float pulse = locked ? 2.0f * std::sin(game.time * 22.0f) : 0.0f;
+    D2D1_POINT_2F c{nose.x + (q.x - nose.x) * ease, nose.y + (q.y - nose.y) * ease};
+
+    if (model.firstPerson) {
+        float e = 24.0f - 6.0f * ease + pulse;
+        D2D1_COLOR_F col = locked ? kRed : kGreen;
+        drawPolyline(hudRT_.Get(), hudBrush_.Get(), {
+            {c.x, c.y - e}, {c.x + e, c.y}, {c.x, c.y + e}, {c.x - e, c.y}, {c.x, c.y - e}
+        }, col, 2.0f);
+        if (locked) drawText(hudRT_.Get(), hudBrush_.Get(), "LOCK", c.x, c.y - e - 12.0f, kRed, 13.0f, 0.5f);
+        return;
+    }
+
+    float r = 74.0f + (19.0f - 74.0f) * ease + pulse;
+    float turn = (1.0f - ease) * kPi;
+    D2D1_COLOR_F col = locked ? kRed : ((static_cast<int>(game.time * (6.0f + 14.0f * k)) % 2 == 0) ? kGreen : kWhite);
+    auto at = [&](float x, float y, float a) -> D2D1_POINT_2F {
+        return {c.x + x * std::cos(a) - y * std::sin(a), c.y + x * std::sin(a) + y * std::cos(a)};
+    };
+    for (int s = 0; s < 4; ++s) {
+        float a = turn + static_cast<float>(s) * kPi * 0.5f;
+        drawPolyline(hudRT_.Get(), hudBrush_.Get(), {at(r, r * 0.45f, a), at(r, r, a), at(r * 0.45f, r, a)}, col, 2.0f);
+    }
+    if (locked) {
+        float e = r;
+        drawPolyline(hudRT_.Get(), hudBrush_.Get(), {
+            at(0, -e, 0), at(e, 0, 0), at(0, e, 0), at(-e, 0, 0), at(0, -e, 0)
+        }, kRed, 2.0f);
+        drawText(hudRT_.Get(), hudBrush_.Get(), "LOCK", c.x, c.y - r - 12.0f, kRed, 13.0f, 0.5f);
+    } else {
+        drawPolyline(hudRT_.Get(), hudBrush_.Get(), {c, q}, withAlpha(col, 0.6f), 1.0f, dashStyle_.Get());
     }
 }
 
@@ -685,18 +893,22 @@ void HudAndUI::drawThreats(const GameModel& model, const Camera& cam, float w, f
                     {p->x, p->y - 10}, {p->x + 10, p->y}, {p->x, p->y + 10}, {p->x - 10, p->y}, {p->x, p->y - 10}
                 }, kRed, 2.0f);
             }
+            if (m->homing) {
+                hudBrush_->SetColor(kRed);
+                hudRT_->FillRectangle(D2D1::RectF(p->x - 3, p->y - 3, p->x + 3, p->y + 3), hudBrush_.Get());
+            }
             drawText(hudRT_.Get(), hudBrush_.Get(), buf, p->x, p->y + 17.0f, kRed, 10.0f, 0.5f);
         } else {
             drawEdgeArrow(cam, mPos, kRed, buf, w, h);
         }
     }
     for (const auto& s : game.guns) {
-        if (s->dead || distance(s->pos, cam.pos) >= AAGun::kFlakRange) continue;
+        if (s->dead || distance(s->pos, cam.pos) >= 4600.0f) continue;
         if (auto p = project(s->muzzlePos()); p && inRect(*p, 20, 40)) {
             drawPolyline(hudRT_.Get(), hudBrush_.Get(), {
                 {p->x - 4, p->y + 3}, {p->x, p->y - 4}, {p->x + 4, p->y + 3}, {p->x - 4, p->y + 3}
             }, kOrange);
-            drawText(hudRT_.Get(), hudBrush_.Get(), "AA", p->x, p->y - 11.0f, kOrange, 9.0f, 0.5f);
+            drawText(hudRT_.Get(), hudBrush_.Get(), "CIWS", p->x, p->y - 11.0f, kOrange, 9.0f, 0.5f);
         }
     }
     for (const auto& s : game.sams) {
@@ -722,14 +934,30 @@ void HudAndUI::drawRadar(const GameModel& model, const HudLayout& lay) {
     hudRT_->DrawEllipse(D2D1::Ellipse({c.x, c.y}, r * 0.5f, r * 0.5f), hudBrush_.Get(), 1.0f);
 
     float h = j.heading();
+    float ch = std::cos(h), sh = std::sin(h);
+    auto plotRaw = [&](const V3& w) -> D2D1_POINT_2F {
+        V3 d = w - j.pos;
+        float x = (d.x * ch + d.z * sh) * scale;
+        float y = (-d.x * sh + d.z * ch) * scale;
+        return {c.x + x, c.y + y};
+    };
     auto plot = [&](const V3& w) -> std::pair<D2D1_POINT_2F, bool> {
         V3 d = w - j.pos;
-        float x = (d.x * std::cos(h) + d.z * std::sin(h)) * scale;
-        float y = (-d.x * std::sin(h) + d.z * std::cos(h)) * scale;
+        float x = (d.x * ch + d.z * sh) * scale;
+        float y = (-d.x * sh + d.z * ch) * scale;
         float l = std::hypot(x, y), lim = r - 7.0f;
         bool inside = (l <= lim);
         if (!inside) { x *= lim / l; y *= lim / l; }
         return {{c.x + x, c.y + y}, inside};
+    };
+
+    ComPtr<ID2D1EllipseGeometry> radarClip;
+    d2dFactory_->CreateEllipseGeometry(D2D1::Ellipse({c.x, c.y}, r, r), radarClip.GetAddressOf());
+    auto pushRadarClip = [&]() -> bool {
+        if (!radarClip || !hudClipLayer_) return false;
+        hudRT_->PushLayer(D2D1::LayerParameters(D2D1::RectF(c.x - r, c.y - r, c.x + r, c.y + r), radarClip.Get()),
+                          hudClipLayer_.Get());
+        return true;
     };
 
     auto nPt = plot(j.pos + V3{0, 0, -90000}).first;
@@ -741,6 +969,20 @@ void HudAndUI::drawRadar(const GameModel& model, const HudLayout& lay) {
         drawPolyline(hudRT_.Get(), hudBrush_.Get(), {{c.x, c.y}, ep}, withAlpha(kAmber, 0.6f));
         drawText(hudRT_.Get(), hudBrush_.Get(), "E", ep.x, ep.y, kAmber, 12.0f, 0.5f);
     }
+
+    // Ghost radar visibility rings
+    if (airframeHasBay(j.kind)) {
+        bool clipped = pushRadarClip();
+        hudBrush_->SetColor(withAlpha(game.bay > 0.0f ? kRed : kGreen, game.bay > 0.0f ? 0.5f : 0.35f));
+        float q = SAMSite::kDetectRange * game.visibility() * scale;
+        for (const auto& s : game.sams) {
+            if (!s->alive() || !s->awake) continue;
+            auto at = plotRaw(s->pos);
+            hudRT_->DrawEllipse(D2D1::Ellipse(at, q, q), hudBrush_.Get(), 1.0f);
+        }
+        if (clipped) hudRT_->PopLayer();
+    }
+
     for (const auto& s : game.sams) {
         if (!s->alive() || !s->awake) continue;
         auto [p, inside] = plot(s->pos);
@@ -759,24 +1001,79 @@ void HudAndUI::drawRadar(const GameModel& model, const HudLayout& lay) {
             hudRT_->FillRectangle(D2D1::RectF(p.x - 1, p.y - 3, p.x + 2, p.y + 3), hudBrush_.Get());
         }
     }
+
+    // Remaining road or sea lane ahead of each moving convoy/ship
+    for (const auto& m : game.movers()) {
+        const auto& rt = game.structures[m.index].route;
+        if (!rt) continue;
+        bool urgent = m.left < 60.0f;
+        D2D1_COLOR_F col = urgent ? kRed : D2D1_COLOR_F{1, 1, 1, 0.4f};
+        std::optional<D2D1_POINT_2F> last;
+        for (float s = rt->travelled(game.time); s < rt->lane->length + 150.0f; s += 150.0f) {
+            V2 q = rt->lane->at(s);
+            auto [p, inside] = plot({q.x, 0.0f, q.y});
+            if (inside && last) drawPolyline(hudRT_.Get(), hudBrush_.Get(), {*last, p}, col, 1.0f);
+            last = inside ? std::optional<D2D1_POINT_2F>(p) : std::nullopt;
+        }
+        auto [ep, inside] = plot(rt->end);
+        if (inside) {
+            hudBrush_->SetColor(urgent ? kRed : kWhite);
+            hudRT_->FillEllipse(D2D1::Ellipse(ep, 2.5f, 2.5f), hudBrush_.Get());
+        }
+    }
+
     for (const auto& s : game.structures) {
         if (!s.primary || !s.alive()) continue;
         auto tp = plot(s.pos).first;
-        hudBrush_->SetColor(kAmber);
-        hudRT_->DrawRectangle(D2D1::RectF(tp.x - 3, tp.y - 3, tp.x + 3, tp.y + 3), hudBrush_.Get(), 1.0f);
+        if (s.kind == Structure::Kind::Plant) {
+            bool clipped = pushRadarClip();
+            auto at = plotRaw(s.pos);
+            float qr = Game::kSafeRadius * scale;
+            hudBrush_->SetColor(kRed);
+            hudRT_->DrawEllipse(D2D1::Ellipse(at, qr, qr), hudBrush_.Get(), 1.0f);
+            if (game.bombsLeft > 0) {
+                float lr = airframeLockRange(j.kind) * scale;
+                hudBrush_->SetColor(kAmber);
+                hudRT_->DrawEllipse(D2D1::Ellipse(at, lr, lr), hudBrush_.Get(), 1.0f, dashStyle_.Get());
+            }
+            if (clipped) hudRT_->PopLayer();
+            hudBrush_->SetColor(kRed);
+            hudRT_->FillRectangle(D2D1::RectF(tp.x - 4, tp.y - 4, tp.x + 4, tp.y + 4), hudBrush_.Get());
+        } else if (s.route.has_value()) {
+            float a = s.yaw - h;
+            float ux = std::sin(a), uy = -std::cos(a);
+            drawPolyline(hudRT_.Get(), hudBrush_.Get(), {
+                {tp.x + ux * 6, tp.y + uy * 6},
+                {tp.x - ux * 4 - uy * 4, tp.y - uy * 4 + ux * 4},
+                {tp.x - ux * 4 + uy * 4, tp.y - uy * 4 - ux * 4},
+                {tp.x + ux * 6, tp.y + uy * 6}
+            }, kAmber, 1.0f);
+        } else {
+            hudBrush_->SetColor(kAmber);
+            hudRT_->DrawRectangle(D2D1::RectF(tp.x - 3, tp.y - 3, tp.x + 3, tp.y + 3), hudBrush_.Get(), 1.0f);
+        }
     }
 
-    auto b = plot(Airbase::center()).first;
-    float way = game.landingDirection();
-    V2 u{std::sin(h) * way, std::cos(h) * way};
-    float len = std::max(10.0f, Airbase::kHalfLength * scale);
-    D2D1_POINT_2F tip{b.x + u.x * len, b.y + u.y * len};
-    D2D1_POINT_2F tail{b.x - u.x * len, b.y - u.y * len};
-    drawPolyline(hudRT_.Get(), hudBrush_.Get(), {tail, tip}, kBlue, 2.0f);
-    drawPolyline(hudRT_.Get(), hudBrush_.Get(), {
-        {tip.x - u.x * 6 - u.y * 5, tip.y - u.y * 6 + u.x * 5}, tip,
-        {tip.x - u.x * 6 + u.y * 5, tip.y - u.y * 6 - u.x * 5}
-    }, kBlue, 2.0f);
+    if (game.survival) {
+        bool clipped = pushRadarClip();
+        auto at = plotRaw({0, 0, 0});
+        float q = Survival::kRadius * scale;
+        hudBrush_->SetColor(kBlue);
+        hudRT_->DrawEllipse(D2D1::Ellipse(at, q, q), hudBrush_.Get(), 1.0f);
+        if (clipped) hudRT_->PopLayer();
+    } else {
+        auto b = plot(Airbase::center()).first;
+        float way = game.landingDirection();
+        V2 u{sh * way, ch * way};
+        float len = std::max(10.0f, Airbase::kHalfLength * scale);
+        D2D1_POINT_2F tip{b.x + u.x * len, b.y + u.y * len};
+        D2D1_POINT_2F tail{b.x - u.x * len, b.y - u.y * len};
+        drawPolyline(hudRT_.Get(), hudBrush_.Get(), {tail, tip}, kBlue, 2.0f);
+        drawPolyline(hudRT_.Get(), hudBrush_.Get(), {
+            {tip.x - u.x * 6 - u.y * 5, tip.y - u.y * 6 + u.x * 5}, tip,
+            {tip.x - u.x * 6 + u.y * 5, tip.y - u.y * 6 - u.x * 5}
+        }, kBlue, 2.0f);
+    }
 
     drawText(hudRT_.Get(), hudBrush_.Get(), std::to_string(static_cast<int>(kRanges[rangeIndex_] / 1852.0f)) + " NM",
              c.x, c.y + r * 0.5f + 8.0f, kDim, 9.0f, 0.5f);
@@ -786,6 +1083,11 @@ void HudAndUI::drawRadar(const GameModel& model, const HudLayout& lay) {
         if (m->guiding && !m->fooled()) drawPolyline(hudRT_.Get(), hudBrush_.Get(), {p, {c.x, c.y}}, kRed);
         hudBrush_->SetColor(m->guiding ? (blink ? kRed : kWhite) : kDim);
         hudRT_->FillRectangle(D2D1::RectF(p.x - 2, p.y - 2, p.x + 3, p.y + 3), hudBrush_.Get());
+    }
+    hudBrush_->SetColor(kWhite);
+    for (const auto& b : game.bombs) {
+        auto p = plot(b.pos).first;
+        hudRT_->FillRectangle(D2D1::RectF(std::round(p.x) - 1, std::round(p.y) - 1, std::round(p.x) + 2, std::round(p.y) + 2), hudBrush_.Get());
     }
     drawPolyline(hudRT_.Get(), hudBrush_.Get(), {
         {c.x, c.y - 5}, {c.x + 4, c.y + 4}, {c.x - 4, c.y + 4}, {c.x, c.y - 5}
@@ -824,44 +1126,70 @@ void HudAndUI::drawControls(const GameModel& model, const HudLayout& lay) {
     drawText(hudRT_.Get(), hudBrush_.Get(), braking ? "BRAKE" : (v > ab ? "BURNER" : "PWR"),
              t.x + t.w * 0.5f, t.y - 10.0f, braking ? kBlue : (v > ab ? kAmber : kWhite), 10.0f, 0.5f);
 
-    // Fuel
-    float fl = game.jet.fuel;
-    bool low = fl < Game::kLowFuel;
-    D2D1_COLOR_F fc = fl < 0.1f ? kRed : (low ? kAmber : kGreen);
-    RectF fr{lay.stick.x - lay.stickR + 34.0f, 16.0f, 112.0f, 14.0f};
-    drawText(hudRT_.Get(), hudBrush_.Get(), "FUEL", fr.x - 6.0f, fr.y + fr.h * 0.5f, low ? fc : kWhite, 11.0f, 1.0f);
-    hudBrush_->SetColor(kPanel);
-    hudRT_->FillRectangle(D2D1::RectF(fr.x, fr.y, fr.x + fr.w, fr.y + fr.h), hudBrush_.Get());
-    if (!low || (static_cast<int>(game.time * 3.0f) % 2) == 0) {
-        hudBrush_->SetColor(fc);
-        hudRT_->FillRectangle(D2D1::RectF(fr.x + 2, fr.y + 2, fr.x + 2 + (fr.w - 4) * fl, fr.y + fr.h - 2), hudBrush_.Get());
+    if (game.survival) {
+        float x = lay.stick.x - lay.stickR, y = 20.0f;
+        int best = model.board.entries.empty() ? 0 : model.board.entries[0].score;
+        drawText(hudRT_.Get(), hudBrush_.Get(), formatClock(game.survived()), x, y, kWhite, 18.0f);
+        drawText(hudRT_.Get(), hudBrush_.Get(), "WAVE " + std::to_string(std::max(1, game.wave)), x + 62.0f, y + 1.0f, kAmber, 12.0f);
+        int sc = game.score();
+        drawText(hudRT_.Get(), hudBrush_.Get(), "SCORE " + std::to_string(sc), x, y + 19.0f, sc > best ? kGreen : kWhite, 12.0f);
+        if (best > 0) drawText(hudRT_.Get(), hudBrush_.Get(), "BEST " + std::to_string(best), x, y + 34.0f, kDim, 10.0f);
+    } else {
+        // Fuel
+        float fl = game.jet.fuel;
+        bool low = fl < Game::kLowFuel;
+        D2D1_COLOR_F fc = fl < 0.1f ? kRed : (low ? kAmber : kGreen);
+        RectF fr{lay.stick.x - lay.stickR + 34.0f, 16.0f, 112.0f, 14.0f};
+        drawText(hudRT_.Get(), hudBrush_.Get(), "FUEL", fr.x - 6.0f, fr.y + fr.h * 0.5f, low ? fc : kWhite, 11.0f, 1.0f);
+        hudBrush_->SetColor(kPanel);
+        hudRT_->FillRectangle(D2D1::RectF(fr.x, fr.y, fr.x + fr.w, fr.y + fr.h), hudBrush_.Get());
+        if (!low || (static_cast<int>(game.time * 3.0f) % 2) == 0) {
+            hudBrush_->SetColor(fc);
+            hudRT_->FillRectangle(D2D1::RectF(fr.x + 2, fr.y + 2, fr.x + 2 + (fr.w - 4) * fl, fr.y + fr.h - 2), hudBrush_.Get());
+        }
+        float mx = fr.x + 2.0f + (fr.w - 4.0f) * Game::kLowFuel;
+        drawPolyline(hudRT_.Get(), hudBrush_.Get(), {{mx, fr.y}, {mx, fr.y + fr.h}}, kWhite);
+        hudBrush_->SetColor(kDim);
+        hudRT_->DrawRectangle(D2D1::RectF(fr.x, fr.y, fr.x + fr.w, fr.y + fr.h), hudBrush_.Get(), 1.0f);
+
+        // Moving target distances left
+        if (!game.outcome.has_value()) {
+            auto movers = game.movers();
+            for (size_t n = 0; n < movers.size(); ++n) {
+                const auto& m = movers[n];
+                D2D1_COLOR_F col = m.left < 60.0f
+                    ? ((m.left < 30.0f && (static_cast<int>(game.time * 4.0f) % 2) == 0) ? kWhite : kRed)
+                    : (n == 0 ? kAmber : kDim);
+                std::string line = std::string(game.structures[m.index].kind == Structure::Kind::Ship ? "SHIP " : "CONVOY ")
+                                 + toGoNm(game, m.index) + " NM" + (n == 0 ? " TO GO" : "");
+                drawText(hudRT_.Get(), hudBrush_.Get(), line, fr.x, fr.y + fr.h + 14.0f + static_cast<float>(n) * 16.0f, col, 12.0f);
+            }
+        }
     }
-    float mx = fr.x + 2.0f + (fr.w - 4.0f) * Game::kLowFuel;
-    drawPolyline(hudRT_.Get(), hudBrush_.Get(), {{mx, fr.y}, {mx, fr.y + fr.h}}, kWhite);
-    hudBrush_->SetColor(kDim);
-    hudRT_->DrawRectangle(D2D1::RectF(fr.x, fr.y, fr.x + fr.w, fr.y + fr.h), hudBrush_.Get(), 1.0f);
 
     drawLegend(model, lay);
 
-    // Chaff
-    V2 q = lay.chaff; float qr = lay.chaffR;
-    hudBrush_->SetColor(game.chaffLeft == 0 ? kPanel : withAlpha(kBlue, 0.5f + chaffFlash_ * 0.5f));
-    hudRT_->FillEllipse(D2D1::Ellipse({q.x, q.y}, qr, qr), hudBrush_.Get());
-    hudBrush_->SetColor(withAlpha(kWhite, 0.8f));
-    hudRT_->DrawEllipse(D2D1::Ellipse({q.x, q.y}, qr, qr), hudBrush_.Get(), 1.0f);
-    drawText(hudRT_.Get(), hudBrush_.Get(), labels.chaff, q.x - qr - 7.0f, q.y, kWhite, 10.0f, 1.0f);
-    drawText(hudRT_.Get(), hudBrush_.Get(), "CHAFF", q.x, q.y - 6.0f, kWhite, 9.0f, 0.5f);
-    drawText(hudRT_.Get(), hudBrush_.Get(), "x" + std::to_string(game.chaffLeft), q.x, q.y + 7.0f, kWhite, 11.0f, 0.5f);
+    if (!game.survival) {
+        // Chaff
+        V2 q = lay.chaff; float qr = lay.chaffR;
+        hudBrush_->SetColor(game.chaffLeft == 0 ? kPanel : withAlpha(kBlue, 0.5f + chaffFlash_ * 0.5f));
+        hudRT_->FillEllipse(D2D1::Ellipse({q.x, q.y}, qr, qr), hudBrush_.Get());
+        hudBrush_->SetColor(withAlpha(kWhite, 0.8f));
+        hudRT_->DrawEllipse(D2D1::Ellipse({q.x, q.y}, qr, qr), hudBrush_.Get(), 1.0f);
+        drawText(hudRT_.Get(), hudBrush_.Get(), labels.chaff, q.x - qr - 7.0f, q.y, kWhite, 10.0f, 1.0f);
+        drawText(hudRT_.Get(), hudBrush_.Get(), "CHAFF", q.x, q.y - 6.0f, kWhite, 9.0f, 0.5f);
+        drawText(hudRT_.Get(), hudBrush_.Get(), "x" + std::to_string(game.chaffLeft), q.x, q.y + 7.0f, kWhite, 11.0f, 0.5f);
 
-    // Bomb
-    V2 b = lay.bomb; float br = lay.bombR;
-    hudBrush_->SetColor(game.bombsLeft == 0 ? kPanel : withAlpha(kRed, 0.6f + bombFlash_ * 0.4f));
-    hudRT_->FillEllipse(D2D1::Ellipse({b.x, b.y}, br, br), hudBrush_.Get());
-    hudBrush_->SetColor(withAlpha(kWhite, 0.8f));
-    hudRT_->DrawEllipse(D2D1::Ellipse({b.x, b.y}, br, br), hudBrush_.Get(), 1.0f);
-    drawText(hudRT_.Get(), hudBrush_.Get(), labels.bomb, b.x - br - 7.0f, b.y, kWhite, 10.0f, 1.0f);
-    drawText(hudRT_.Get(), hudBrush_.Get(), "BOMB", b.x, b.y - 6.0f, kWhite, 9.0f, 0.5f);
-    drawText(hudRT_.Get(), hudBrush_.Get(), "x" + std::to_string(game.bombsLeft), b.x, b.y + 6.0f, kWhite, 11.0f, 0.5f);
+        // Bomb / Nuke
+        V2 b = lay.bomb; float br = lay.bombR;
+        hudBrush_->SetColor(game.bombsLeft == 0 ? kPanel : withAlpha(kRed, 0.6f + bombFlash_ * 0.4f));
+        hudRT_->FillEllipse(D2D1::Ellipse({b.x, b.y}, br, br), hudBrush_.Get());
+        hudBrush_->SetColor(withAlpha(kWhite, 0.8f));
+        hudRT_->DrawEllipse(D2D1::Ellipse({b.x, b.y}, br, br), hudBrush_.Get(), 1.0f);
+        drawText(hudRT_.Get(), hudBrush_.Get(), labels.bomb, b.x - br - 7.0f, b.y, kWhite, 10.0f, 1.0f);
+        drawText(hudRT_.Get(), hudBrush_.Get(), game.strikeOn() ? "NUKE" : "BOMB", b.x, b.y - 6.0f, kWhite, 9.0f, 0.5f);
+        drawText(hudRT_.Get(), hudBrush_.Get(), "x" + std::to_string(game.bombsLeft), b.x, b.y + 6.0f, kWhite, 11.0f, 0.5f);
+    }
 
     drawText(hudRT_.Get(), hudBrush_.Get(), labels.map, lay.radar.x - lay.radarR + 6.0f, lay.radar.y - lay.radarR + 8.0f, kDim, 10.0f, 0.5f);
 
@@ -895,14 +1223,21 @@ void HudAndUI::drawLegend(const GameModel& model, const HudLayout& lay) {
     if (model.game->time >= 14.0f) return;
     auto l = controlLabels(model.style);
     std::string rud = std::string(l.rudderL) + " / " + l.rudderR;
-    std::pair<std::string, const char*> rows[8] = {
-        {l.steer, "FLY"}, {l.power, "POWER"}, {rud, "RUDDER"}, {l.bomb, "BOMB"},
-        {l.chaff, "CHAFF"}, {l.map, "MAP RANGE"}, {l.camera, "CAMERA"}, {l.pause, "PAUSE"}
+    std::vector<std::pair<std::string, const char*>> rows = {
+        {l.steer, "FLY"}, {l.power, "POWER"}, {rud, "RUDDER"}
     };
-    float x = c.x - r, top = c.y - r - 18.0f - 8.0f * 15.0f;
+    if (!model.game->survival) {
+        rows.push_back({l.bomb, "BOMB"});
+        rows.push_back({l.chaff, "CHAFF"});
+    }
+    rows.push_back({l.map, "MAP RANGE"});
+    rows.push_back({l.camera, "CAMERA"});
+    rows.push_back({l.pause, "PAUSE"});
+
+    float x = c.x - r, top = c.y - r - 18.0f - static_cast<float>(rows.size()) * 15.0f;
     hudBrush_->SetColor(kPanel);
-    hudRT_->FillRectangle(D2D1::RectF(x, top - 6, x + 168, top + 8 * 15 + 6), hudBrush_.Get());
-    for (int i = 0; i < 8; ++i) {
+    hudRT_->FillRectangle(D2D1::RectF(x, top - 6, x + 168, top + static_cast<float>(rows.size()) * 15.0f + 6), hudBrush_.Get());
+    for (size_t i = 0; i < rows.size(); ++i) {
         float y = top + static_cast<float>(i) * 15.0f + 7.0f;
         drawText(hudRT_.Get(), hudBrush_.Get(), rows[i].first, x + 82.0f, y, kWhite, 10.0f, 1.0f);
         drawText(hudRT_.Get(), hudBrush_.Get(), rows[i].second, x + 92.0f, y, kGreen, 10.0f);
@@ -913,10 +1248,25 @@ void HudAndUI::drawBanners(const GameModel& model, float w, float h) {
     const Game& game = *model.game;
     float x = w * 0.5f;
     bool blink = (static_cast<int>(game.time * 5.0f) % 2) == 0;
+
+    if (game.survival && game.countdown() > 0.0f && !game.outcome.has_value()) {
+        drawText(hudRT_.Get(), hudBrush_.Get(), "ENEMIES FIRE IN", x, 124.0f, kWhite, 13.0f, 0.5f, true);
+        drawText(hudRT_.Get(), hudBrush_.Get(), std::to_string(static_cast<int>(std::ceil(game.countdown()))),
+                 x, 158.0f, game.countdown() < 3.0f ? kRed : kAmber, 44.0f, 0.5f);
+    }
     if (game.messageTime > 0.0f && !game.message.empty()) {
         drawText(hudRT_.Get(), hudBrush_.Get(), game.message, x, 92.0f, kWhite, 14.0f, 0.5f, true);
     }
     if (!game.jet.alive || game.outcome.has_value()) return;
+
+    float news = game.time - game.updatedAt;
+    if (news < 7.0f && game.bombsLeft > 0) {
+        bool on = news > 1.6f || (static_cast<int>(news * 6.0f) % 2) == 0;
+        if (on) drawText(hudRT_.Get(), hudBrush_.Get(), "MISSION UPDATE", x, 96.0f, kRed, 24.0f, 0.5f, true);
+        if (news > 0.8f) drawText(hudRT_.Get(), hudBrush_.Get(), "NEW TARGET FOUND - HEAVY SAM DEFENCES", x, 122.0f, kWhite, 13.0f, 0.5f, true);
+        if (news > 1.8f) drawText(hudRT_.Get(), hudBrush_.Get(), "ONE NUCLEAR MISSILE: LOCK ON, FIRE, THEN RUN", x, 142.0f, kWhite, 13.0f, 0.5f, true);
+    }
+
     if (game.jet.stall > 0.25f) {
         drawText(hudRT_.Get(), hudBrush_.Get(), game.jet.stalled ? "STALL - EASE OFF, ADD POWER" : "SLOW",
                  x, h * 0.66f, game.jet.stalled ? kRed : kAmber, 14.0f, 0.5f, true);
@@ -925,7 +1275,7 @@ void HudAndUI::drawBanners(const GameModel& model, float w, float h) {
     if (game.servicing) {
         char buf[128];
         std::snprintf(buf, sizeof(buf), "BOMBS %d/%d   CHAFF %d/%d   REPAIR %d%%   FUEL %d%%",
-                      game.bombsLeft, Game::kBombLoad, game.chaffLeft, Game::kChaffLoad,
+                      game.bombsLeft, game.fullLoad(), game.chaffLeft, game.chaffLoad(),
                       static_cast<int>(game.jet.hp), static_cast<int>(game.jet.fuel * 100.0f));
         drawText(hudRT_.Get(), hudBrush_.Get(), buf, x, y, kBlue, 14.0f, 0.5f, true);
     } else if (game.groundWarning() && blink) {
@@ -949,12 +1299,24 @@ void HudAndUI::drawBanners(const GameModel& model, float w, float h) {
 
 // MARK: Crisp UI Panels (Direct2D on Backbuffer)
 
+void HudAndUI::drawFocusRing(float x, float y, float w, float h, bool active) {
+    if (!active) return;
+    uiBrush_->SetColor(kWhite);
+    uiRT_->DrawRectangle(D2D1::RectF(x - 4.0f, y - 4.0f, x + w + 4.0f, y + h + 4.0f), uiBrush_.Get(), 2.0f);
+}
+
+void HudAndUI::drawLockIcon(float cx, float cy, D2D1_COLOR_F col, bool open) {
+    uiBrush_->SetColor(col);
+    uiRT_->FillRectangle(D2D1::RectF(cx - 4.0f, cy - 0.5f, cx + 4.0f, cy + 5.5f), uiBrush_.Get());
+    float sx = open ? (cx + 2.5f) : cx;
+    uiRT_->DrawEllipse(D2D1::Ellipse({sx, cy - 2.0f}, 2.6f, 3.0f), uiBrush_.Get(), 1.4f);
+}
+
 void HudAndUI::drawMedalIcon(float cx, float cy, float size, Medal m) {
     float r = size * 0.5f;
     uiBrush_->SetColor(m == Medal::None ? withAlpha(kCream, 0.12f) : medalColor(m));
     uiRT_->FillEllipse(D2D1::Ellipse({cx, cy}, r, r), uiBrush_.Get());
 
-    // 5-point star
     ComPtr<ID2D1PathGeometry> geo;
     if (SUCCEEDED(d2dFactory_->CreatePathGeometry(geo.GetAddressOf()))) {
         ComPtr<ID2D1GeometrySink> sink;
@@ -978,17 +1340,17 @@ void HudAndUI::drawMedalIcon(float cx, float cy, float size, Medal m) {
 void HudAndUI::drawTrophyIcon(float cx, float cy, Trophy t, D2D1_COLOR_F col) {
     uiBrush_->SetColor(col);
     switch (t) {
-        case Trophy::Untouched: // shield
+        case Trophy::Untouched:
             drawPolyline(uiRT_.Get(), uiBrush_.Get(), {
                 {cx - 7, cy - 8}, {cx + 7, cy - 8}, {cx + 7, cy + 1}, {cx, cy + 9}, {cx - 7, cy + 1}, {cx - 7, cy - 8}
             }, col, 2.0f);
             break;
-        case Trophy::Dancer: // diamond / jet manoeuvre
+        case Trophy::Dancer:
             drawPolyline(uiRT_.Get(), uiBrush_.Get(), {
                 {cx, cy - 8}, {cx + 8, cy}, {cx, cy + 8}, {cx - 8, cy}, {cx, cy - 8}
             }, col, 2.0f);
             break;
-        case Trophy::Weasel: // crosshair
+        case Trophy::Weasel:
             uiRT_->DrawEllipse(D2D1::Ellipse({cx, cy}, 7, 7), uiBrush_.Get(), 1.8f);
             drawPolyline(uiRT_.Get(), uiBrush_.Get(), {{cx - 10, cy}, {cx + 10, cy}}, col, 1.5f);
             drawPolyline(uiRT_.Get(), uiBrush_.Get(), {{cx, cy - 10}, {cx, cy + 10}}, col, 1.5f);
@@ -1036,21 +1398,28 @@ void HudAndUI::drawTrophyIcon(float cx, float cy, Trophy t, D2D1_COLOR_F col) {
 }
 
 bool HudAndUI::drawButton(const std::string& label, float x, float y, float w, float h, bool primary,
-                          bool disabled, std::function<void()> onClick, float fontSize, bool selected) {
+                          bool disabled, std::function<void()> onClick, float fontSize,
+                          bool selected, MenuItem item, MenuItem cursor, float opacity) {
     RectF sr{x * uiScale_, y * uiScale_, w * uiScale_, h * uiScale_};
     bool hover = !disabled && containsPt(mouseX_, mouseY_, sr.x, sr.y, sr.w, sr.h);
-    D2D1_COLOR_F bg = selected ? kCream : (primary ? kAccent : withAlpha(kCream, 0.14f));
+    bool focused = (item != MenuItem::None && item == cursor);
+    bool lit = selected || (cursor == MenuItem::None ? primary : focused);
+
+    D2D1_COLOR_F bg = selected ? kCream : (lit ? kAccent : withAlpha(kCream, 0.14f));
     if (hover) {
-        if (primary || selected) bg = kWhite;
+        if (lit) bg = kWhite;
         else bg = withAlpha(kCream, 0.25f);
     }
+    bg.a *= opacity;
     if (disabled) bg.a *= 0.35f;
 
     uiBrush_->SetColor(bg);
     uiRT_->FillRectangle(D2D1::RectF(x, y, x + w, y + h), uiBrush_.Get());
-    D2D1_COLOR_F fg = (primary || selected) ? kInk : kCream;
+    D2D1_COLOR_F fg = lit ? kInk : kCream;
+    fg.a *= opacity;
     if (disabled) fg.a *= 0.35f;
     drawText(uiRT_.Get(), uiBrush_.Get(), label, x + w * 0.5f, y + h * 0.5f, fg, fontSize, 0.5f);
+    drawFocusRing(x, y, w, h, focused);
 
     if (!disabled && onClick) {
         hits_.push_back({sr, std::move(onClick), false});
@@ -1059,7 +1428,8 @@ bool HudAndUI::drawButton(const std::string& label, float x, float y, float w, f
 }
 
 void HudAndUI::drawToggle(const std::string& title, const std::string& desc, float x, float y, float w,
-                          bool on, bool disabled, std::function<void()> onClick) {
+                          bool on, bool disabled, std::function<void()> onClick,
+                          MenuItem item, MenuItem cursor) {
     float alpha = disabled ? 0.4f : 1.0f;
     drawText(uiRT_.Get(), uiBrush_.Get(), title, x, y + 10.0f, withAlpha(kCream, alpha), 13.0f);
     if (!desc.empty()) {
@@ -1073,6 +1443,7 @@ void HudAndUI::drawToggle(const std::string& title, const std::string& desc, flo
     float kx = on ? (sx + sw - 12.0f) : (sx + 12.0f);
     uiBrush_->SetColor(withAlpha(kCream, alpha));
     uiRT_->FillEllipse(D2D1::Ellipse({kx, sy + 12.0f}, 9.5f, 9.5f), uiBrush_.Get());
+    drawFocusRing(x, y, w, 36.0f, item != MenuItem::None && item == cursor);
 
     if (!disabled && onClick) {
         hits_.push_back({{x * uiScale_, y * uiScale_, w * uiScale_, 38.0f * uiScale_}, std::move(onClick), false});
@@ -1093,15 +1464,18 @@ void HudAndUI::renderPanels(GameModel& model, bool isFullscreen, std::function<v
     uiRT_->SetTransform(D2D1::Matrix3x2F::Scale(uiScale_, uiScale_));
 
     switch (model.screen) {
-        case Screen::Playing: break;
-        case Screen::Title:   drawMissionTitle(model, virtW, virtH); break;
+        case Screen::Playing:  break;
+        case Screen::Title:    drawMissionTitle(model, virtW, virtH); break;
         case Screen::Menu:
             if (model.loading) drawLoading(virtW, virtH);
             else drawMenu(model, virtW, virtH);
             break;
-        case Screen::Paused:  drawPaused(model, virtW, virtH); break;
-        case Screen::Debrief: drawDebrief(model, virtW, virtH); break;
-        case Screen::Replay:  drawReplayPanel(model, virtW, virtH); break;
+        case Screen::Paused:   drawPaused(model, virtW, virtH); break;
+        case Screen::Debrief:  drawDebrief(model, virtW, virtH); break;
+        case Screen::KillCam:  drawKillCamPanel(model, virtW, virtH); break;
+        case Screen::Initials: drawInitialsPanel(model, virtW, virtH); break;
+        case Screen::Scores:   drawScorePanel(model, virtW, virtH); break;
+        case Screen::Replay:   drawReplayPanel(model, virtW, virtH); break;
     }
 
     if (model.settingsOpen) {
@@ -1128,7 +1502,7 @@ void HudAndUI::drawLoading(float w, float h) {
 }
 
 void HudAndUI::drawMenu(GameModel& model, float w, float h) {
-    (void)w;
+    MenuItem cur = model.cursor();
     constexpr float sideW = 272.0f;
     uiBrush_->SetColor(withAlpha(kInk, 0.88f));
     uiRT_->FillRectangle(D2D1::RectF(0, 0, sideW, h), uiBrush_.Get());
@@ -1150,6 +1524,7 @@ void HudAndUI::drawMenu(GameModel& model, float w, float h) {
     std::snprintf(buf, sizeof(buf), "MISSION %d/%d", model.sortie, Game::finalSortie());
     drawText(uiRT_.Get(), uiBrush_.Get(), buf, x + 44 + 70, y + 22, kCream, 15.0f, 0.5f);
     drawButton(">", x + 184, y, 44, 44, false, model.sortie >= model.unlocked, [&]() { model.select(model.sortie + 1); });
+    drawFocusRing(x, y, 228.0f, 44.0f, cur == MenuItem::Mission);
     y += 54.0f;
 
     // Stage name + medal
@@ -1172,23 +1547,111 @@ void HudAndUI::drawMenu(GameModel& model, float w, float h) {
         drawButton(difficultyName(d), x + static_cast<float>(i) * 58.0f, y, 54.0f, 40.0f, false, false,
                    [&model, d]() { model.setDifficulty(d); }, 10.0f, on);
     }
+    drawFocusRing(x, y, 228.0f, 40.0f, cur == MenuItem::Level);
     y += 50.0f;
 
-    drawButton("FLY", x, y, 228.0f, 44.0f, true, false, [&]() { model.start(); });
+    bool jetLocked = model.locked(model.airframe);
+    drawButton(jetLocked ? "GHOST LOCKED" : "FLY", x, y, 228.0f, 44.0f, true, false,
+               [&]() { model.fly(); }, 15.0f, false, MenuItem::Fly, cur, jetLocked ? 0.45f : 1.0f);
     y += 52.0f;
 
     auto lbl = controlLabels(model.style);
-    drawText(uiRT_.Get(), uiBrush_.Get(), std::string(lbl.go) + ": FLY   ARROWS: MISSION, LEVEL", x, y + 6.0f, withAlpha(kCream, 0.7f), 10.0f);
+    drawText(uiRT_.Get(), uiBrush_.Get(), std::string(lbl.move) + ": MOVE   " + lbl.go + ": SELECT",
+             x, y + 6.0f, withAlpha(kCream, 0.7f), 10.0f);
     y += 20.0f;
 
-    drawButton("SETTINGS", x, y, 110.0f, 44.0f, false, false, [&]() { model.settingsOpen = true; });
-    drawButton("TROPHIES", x + 118.0f, y, 110.0f, 44.0f, false, false, [&]() { model.trophiesOpen = true; });
+    drawButton("SETTINGS", x, y, 110.0f, 44.0f, false, false, [&]() { model.settingsOpen = true; },
+               15.0f, false, MenuItem::Settings, cur);
+    drawButton("TROPHIES", x + 118.0f, y, 110.0f, 44.0f, false, false, [&]() { model.trophiesOpen = true; },
+               15.0f, false, MenuItem::Trophies, cur);
     y += 54.0f;
 
     int tl = model.game->targetsLeft();
     std::snprintf(buf, sizeof(buf), "%d SAM SITES  %d TARGET%s  BEST %d",
                   static_cast<int>(model.game->sams.size()), tl, tl == 1 ? "" : "S", model.best);
     drawText(uiRT_.Get(), uiBrush_.Get(), buf, x, y + 8.0f, withAlpha(kCream, 0.8f), 10.0f);
+
+    // Right column: SurvivalPanel (top) and Hangar (bottom)
+    drawSurvivalPanel(model, w - 14.0f, 14.0f);
+    drawHangar(model, w - 14.0f, h - 14.0f);
+}
+
+void HudAndUI::drawSurvivalPanel(GameModel& model, float rx, float ry) {
+    MenuItem cur = model.cursor();
+    bool hasBest = !model.board.entries.empty();
+    float pw = 284.0f;
+    float ph = hasBest ? 122.0f : 104.0f;
+    float px = rx - pw, py = ry;
+
+    uiBrush_->SetColor(withAlpha(kInk, 0.88f));
+    uiRT_->FillRectangle(D2D1::RectF(px, py, px + pw, py + ph), uiBrush_.Get());
+
+    float x = px + 12.0f, y = py + 18.0f;
+    drawText(uiRT_.Get(), uiBrush_.Get(), "SURVIVAL", x, y, kCream, 20.0f, 0.0f, false, true);
+    drawText(uiRT_.Get(), uiBrush_.Get(), "No bombs, no chaff. Just SAMs and guns.", x, y + 20.0f, kAccent, 10.0f);
+
+    bool jetLocked = model.locked(model.airframe);
+    drawButton("START", x, y + 32.0f, 128.0f, 44.0f, true, false, [&]() { model.startSurvival(); },
+               15.0f, false, MenuItem::Survival, cur, jetLocked ? 0.45f : 1.0f);
+    drawButton("SCORES", x + 132.0f, y + 32.0f, 128.0f, 44.0f, false, false, [&]() { model.screen = Screen::Scores; },
+               15.0f, false, MenuItem::Scores, cur);
+
+    if (hasBest) {
+        const auto& e = model.board.entries[0];
+        drawText(uiRT_.Get(), uiBrush_.Get(), "BEST  " + e.name + "  " + std::to_string(e.score),
+                 x, y + 88.0f, medalColor(Medal::Gold), 11.0f);
+    }
+}
+
+void HudAndUI::drawHangar(GameModel& model, float rx, float by) {
+    MenuItem cur = model.cursor();
+    Airframe k = model.airframe;
+    bool shut = model.locked(k);
+    bool stealth = (k == Airframe::Ghost);
+
+    float pw = 284.0f, ph = 148.0f;
+    float px = rx - pw, py = by - ph;
+
+    uiBrush_->SetColor(withAlpha(kInk, 0.88f));
+    uiRT_->FillRectangle(D2D1::RectF(px, py, px + pw, py + ph), uiBrush_.Get());
+
+    float x = px + 12.0f, y = py + 12.0f;
+    const Airframe jets[2] = {Airframe::Striker, Airframe::Ghost};
+    for (int i = 0; i < 2; ++i) {
+        Airframe a = jets[i];
+        bool on = (k == a);
+        bool isLocked = model.locked(a);
+        float bx = x + static_cast<float>(i) * 132.0f;
+        drawButton(isLocked ? ("  " + std::string(airframeName(a))) : std::string(airframeName(a)),
+                   bx, y, 128.0f, 40.0f, false, false, [&model, a]() { model.setAirframe(a); }, 12.0f, on);
+        if (isLocked) {
+            drawLockIcon(bx + 36.0f, y + 20.0f, on ? kInk : kCream, false);
+        }
+    }
+    drawFocusRing(x, y, 260.0f, 40.0f, cur == MenuItem::Jet);
+
+    y += 50.0f;
+    auto drawBar = [&](const char* name, float v, float rowY) {
+        drawText(uiRT_.Get(), uiBrush_.Get(), name, x, rowY + 3.0f, withAlpha(kCream, 0.8f), 10.0f);
+        uiBrush_->SetColor(withAlpha(kCream, 0.16f));
+        uiRT_->FillRectangle(D2D1::RectF(x + 56.0f, rowY, x + 56.0f + 66.0f, rowY + 6.0f), uiBrush_.Get());
+        uiBrush_->SetColor(kAccent);
+        uiRT_->FillRectangle(D2D1::RectF(x + 56.0f, rowY, x + 56.0f + 66.0f * v, rowY + 6.0f), uiBrush_.Get());
+    };
+    drawBar("ARMOUR",  stealth ? 0.60f : 0.85f, y);
+    drawBar("TURN",    stealth ? 1.00f : 0.79f, y + 14.0f);
+    drawBar("SPEED",   stealth ? 1.00f : 0.93f, y + 28.0f);
+    drawBar("STEALTH", stealth ? 1.00f : 0.05f, y + 42.0f);
+
+    int bombs = std::max(model.game->stage.targets, airframeBombs(k, model.difficulty));
+    int chaff = airframeChaff(k, model.difficulty);
+    drawText(uiRT_.Get(), uiBrush_.Get(), "BOMBS " + std::to_string(bombs), x + 140.0f, y + 4.0f, kCream, 11.0f);
+    drawText(uiRT_.Get(), uiBrush_.Get(), "CHAFF " + std::to_string(chaff), x + 140.0f, y + 20.0f, kCream, 11.0f);
+
+    std::string blurb = shut
+        ? ("CLASSIFIED - BEAT MISSION " + std::to_string(Game::finalSortie()) + " TO FLY IT")
+        : std::string(airframeBlurb(k));
+    drawText(uiRT_.Get(), uiBrush_.Get(), blurb, x, y + 66.0f, shut ? kCream : kAccent, 9.5f);
 }
 
 void HudAndUI::drawMissionTitle(GameModel& model, float w, float h) {
@@ -1208,7 +1671,8 @@ void HudAndUI::drawMissionTitle(GameModel& model, float w, float h) {
     float slide = (1.0f - wordProg) * 90.0f;
 
     char numBuf[32];
-    std::snprintf(numBuf, sizeof(numBuf), "MISSION %02d", model.sortie);
+    if (model.game->survival) std::snprintf(numBuf, sizeof(numBuf), "NO WAY OUT");
+    else std::snprintf(numBuf, sizeof(numBuf), "MISSION %02d", model.sortie);
     drawText(uiRT_.Get(), uiBrush_.Get(), numBuf, x0 - slide, cy - 34.0f, withAlpha(kAccent, wordProg * fadeOut), 18.0f, 0.0f, false, false, false, 6.0f);
 
     uiBrush_->SetColor(withAlpha(kCream, fadeOut));
@@ -1218,15 +1682,20 @@ void HudAndUI::drawMissionTitle(GameModel& model, float w, float h) {
     drawText(uiRT_.Get(), uiBrush_.Get(), s.name, x0 + slide, cy + 22.0f, withAlpha(kCream, wordProg * fadeOut), 54.0f, 0.0f, false, true, true);
 
     int tl = model.game->targetsLeft();
+    std::string middle = model.game->survival
+        ? std::string("NO BOMBS   NO CHAFF")
+        : (std::to_string(tl) + " TARGET" + (tl == 1 ? "" : "S"));
     std::string sub = std::string(mapKindName(s.map)) + " / " + skyName(s.sky)
-                    + "   " + std::to_string(tl) + " TARGET" + (tl == 1 ? "" : "S")
-                    + "   " + difficultyName(model.game->difficulty);
+                    + "   " + middle
+                    + "   " + difficultyName(model.game->difficulty)
+                    + "   " + airframeName(model.game->jet.kind);
     drawText(uiRT_.Get(), uiBrush_.Get(), sub, x0, cy + 62.0f, withAlpha(kCream, 0.75f * wordProg * fadeOut), 12.0f);
 
     hits_.push_back({{0, 0, static_cast<float>(backW_), static_cast<float>(backH_)}, [&]() { model.skipTitle(); }, false});
 }
 
 void HudAndUI::drawPaused(GameModel& model, float w, float h) {
+    MenuItem cur = model.cursor();
     float cw = 272.0f, ch = 286.0f;
     float x = (w - cw) * 0.5f, y = (h - ch) * 0.5f;
     uiBrush_->SetColor(withAlpha(kInk, 0.92f));
@@ -1234,23 +1703,26 @@ void HudAndUI::drawPaused(GameModel& model, float w, float h) {
 
     drawText(uiRT_.Get(), uiBrush_.Get(), "PAUSED", w * 0.5f, y + 32.0f, kCream, 26.0f, 0.5f, false, true);
     float bx = x + 22.0f, by = y + 62.0f;
-    drawButton("RESUME", bx, by, 228, 44, true, false, [&]() { model.resume(); }); by += 52;
-    drawButton("RESTART", bx, by, 228, 44, false, false, [&]() { model.start(); }); by += 52;
-    drawButton("SETTINGS", bx, by, 228, 44, false, false, [&]() { model.settingsOpen = true; }); by += 52;
-    drawButton("QUIT TO TITLE", bx, by, 228, 44, false, false, [&]() { model.toMenu(); }); by += 52;
+    drawButton("RESUME", bx, by, 228, 44, true, false, [&]() { model.resume(); }, 15.0f, false, MenuItem::Resume, cur); by += 52;
+    drawButton("RESTART", bx, by, 228, 44, false, false, [&]() { model.start(); }, 15.0f, false, MenuItem::Restart, cur); by += 52;
+    drawButton("SETTINGS", bx, by, 228, 44, false, false, [&]() { model.settingsOpen = true; }, 15.0f, false, MenuItem::Settings, cur); by += 52;
+    drawButton("QUIT TO TITLE", bx, by, 228, 44, false, false, [&]() { model.toMenu(); }, 15.0f, false, MenuItem::Quit, cur); by += 52;
     auto lbl = controlLabels(model.style);
-    drawText(uiRT_.Get(), uiBrush_.Get(), std::string(lbl.go) + ": RESUME", w * 0.5f, by + 6.0f, withAlpha(kCream, 0.7f), 10.0f, 0.5f);
+    drawText(uiRT_.Get(), uiBrush_.Get(), std::string(lbl.move) + ": MOVE   " + lbl.go + ": SELECT",
+             w * 0.5f, by + 6.0f, withAlpha(kCream, 0.7f), 10.0f, 0.5f);
 }
 
 void HudAndUI::drawDebrief(GameModel& model, float w, float h) {
+    MenuItem cur = model.cursor();
     const Game& g = *model.game;
     bool won = g.outcome == Outcome::Success;
     const char* title = "LEFT THE AREA";
     if (g.outcome == Outcome::Success) title = model.campaignDone() ? "CAMPAIGN WON" : "MISSION COMPLETE";
     else if (g.outcome == Outcome::ShotDown) title = "SHOT DOWN";
     else if (g.outcome == Outcome::Crashed) title = "CRASHED";
+    else if (g.outcome == Outcome::Escaped) title = "TARGET GOT THROUGH";
 
-    float extraH = static_cast<float>(model.newTrophies.size()) * 20.0f;
+    float extraH = (static_cast<float>(model.newTrophies.size()) + (model.newJet ? 1.0f : 0.0f)) * 20.0f;
     float cw = 540.0f, ch = 295.0f + extraH;
     float x = (w - cw) * 0.5f, y = (h - ch) * 0.5f;
     uiBrush_->SetColor(withAlpha(kInk, 0.92f));
@@ -1274,11 +1746,16 @@ void HudAndUI::drawDebrief(GameModel& model, float w, float h) {
     };
     row("TARGETS LEFT", std::to_string(g.targetsLeft()));
     row("MISSILES DEFEATED", std::to_string(g.evaded));
-    row("SAMS / AA KILLED", std::to_string(g.samsKilled) + " / " + std::to_string(g.gunsKilled));
+    row("SAMS / GUNS KILLED", std::to_string(g.samsKilled) + " / " + std::to_string(g.gunsKilled));
     row("DAMAGE TAKEN", std::to_string(static_cast<int>(g.damageTaken)) + "%");
     row("TIME / PAR", formatClock(g.time) + " / " + formatClock(g.parTime()));
     row("SCORE", std::to_string(g.score()));
 
+    if (model.newJet) {
+        drawLockIcon(lx + 8.0f, ly + 4.0f, medalColor(Medal::Gold), true);
+        drawText(uiRT_.Get(), uiBrush_.Get(), "NEW JET: GHOST", lx + 24.0f, ly + 4.0f, medalColor(Medal::Gold), 12.0f);
+        ly += 20.0f;
+    }
     for (Trophy t : model.newTrophies) {
         drawTrophyIcon(lx + 8.0f, ly + 4.0f, t, medalColor(Medal::Gold));
         drawText(uiRT_.Get(), uiBrush_.Get(), trophyTitle(t), lx + 24.0f, ly + 4.0f, medalColor(Medal::Gold), 12.0f);
@@ -1286,17 +1763,130 @@ void HudAndUI::drawDebrief(GameModel& model, float w, float h) {
     }
 
     float rx = lx + 264.0f, ry = y + 66.0f;
-    if (won && !model.campaignDone()) {
-        drawButton("NEXT MISSION", rx, ry, 228, 44, true, false, [&]() { model.nextSortie(); }); ry += 52;
+    if (model.canContinue()) {
+        drawButton("NEXT MISSION", rx, ry, 228, 44, true, false, [&]() { model.nextSortie(); }, 15.0f, false, MenuItem::Next, cur); ry += 52;
     }
-    drawButton(won ? "FLY AGAIN" : "TRY AGAIN", rx, ry, 228, 44, !won || model.campaignDone(), false, [&]() { model.start(); }); ry += 52;
-    drawButton("REPLAY", rx, ry, 228, 44, false, false, [&]() { model.openReplay(); }); ry += 52;
-    drawButton("TITLE SCREEN", rx, ry, 228, 44, false, false, [&]() { model.toMenu(); }); ry += 52;
+    drawButton(won ? "FLY AGAIN" : "TRY AGAIN", rx, ry, 228, 44, !won || model.campaignDone(), false,
+               [&]() { model.start(); }, 15.0f, false, MenuItem::Again, cur); ry += 52;
+    drawButton("REPLAY", rx, ry, 228, 44, false, false, [&]() { model.openReplay(); }, 15.0f, false, MenuItem::Replay, cur); ry += 52;
+    drawButton("TITLE SCREEN", rx, ry, 228, 44, false, false, [&]() { model.toMenu(); }, 15.0f, false, MenuItem::Quit, cur); ry += 52;
     auto lbl = controlLabels(model.style);
-    drawText(uiRT_.Get(), uiBrush_.Get(), std::string(lbl.go) + " / " + lbl.map + " / " + lbl.back, rx + 114.0f, ry + 6.0f, withAlpha(kCream, 0.7f), 10.0f, 0.5f);
+    drawText(uiRT_.Get(), uiBrush_.Get(), std::string(lbl.go) + ": SELECT  " + lbl.map + ": REPLAY  " + lbl.back + ": TITLE",
+             rx + 114.0f, ry + 6.0f, withAlpha(kCream, 0.7f), 9.5f, 0.5f);
+}
+
+void HudAndUI::drawKillCamPanel(GameModel& model, float w, float h) {
+    constexpr float barH = 38.0f;
+    uiBrush_->SetColor({0, 0, 0, 1});
+    uiRT_->FillRectangle(D2D1::RectF(0, 0, w, barH), uiBrush_.Get());
+    uiRT_->FillRectangle(D2D1::RectF(0, h - barH, w, h), uiBrush_.Get());
+    drawText(uiRT_.Get(), uiBrush_.Get(), "SHOT DOWN", 18.0f, barH * 0.5f, kCream, 17.0f, 0.0f, false, true);
+    auto lbl = controlLabels(model.style);
+    drawText(uiRT_.Get(), uiBrush_.Get(), std::string(lbl.go) + ": SKIP", w - 18.0f, h - barH * 0.5f, withAlpha(kCream, 0.8f), 11.0f, 1.0f);
+    hits_.push_back({{0, 0, static_cast<float>(backW_), static_cast<float>(backH_)}, [&]() { model.endKillCam(); }, false});
+}
+
+void HudAndUI::drawInitialsPanel(GameModel& model, float w, float h) {
+    float cw = 300.0f, ch = 310.0f;
+    float x = (w - cw) * 0.5f, y = (h - ch) * 0.5f;
+    uiBrush_->SetColor(withAlpha(kInk, 0.94f));
+    uiRT_->FillRectangle(D2D1::RectF(x, y, x + cw, y + ch), uiBrush_.Get());
+
+    drawText(uiRT_.Get(), uiBrush_.Get(), "NEW HIGH SCORE", w * 0.5f, y + 28.0f, medalColor(Medal::Gold), 22.0f, 0.5f, false, true);
+    drawText(uiRT_.Get(), uiBrush_.Get(), std::to_string(model.game->score()), w * 0.5f, y + 56.0f, kCream, 20.0f, 0.5f);
+
+    std::string txt = model.initials.text();
+    float slotW = 64.0f, gap = 14.0f;
+    float sx0 = w * 0.5f - (3.0f * slotW + 2.0f * gap) * 0.5f;
+    float sy = y + 76.0f;
+    for (int i = 0; i < 3; ++i) {
+        float sx = sx0 + static_cast<float>(i) * (slotW + gap);
+        bool on = (model.initials.slot == i);
+        drawButton("^", sx, sy, slotW, 30.0f, false, false, [&model, i]() { model.initials.turn(i, 1); }, 16.0f);
+        std::string chStr(1, i < static_cast<int>(txt.size()) ? txt[i] : 'A');
+        drawButton(chStr, sx, sy + 34.0f, slotW, 64.0f, false, false, [&model, i]() { model.initials.slot = i; }, 44.0f, on);
+        drawButton("v", sx, sy + 102.0f, slotW, 30.0f, false, false, [&model, i]() { model.initials.turn(i, -1); }, 14.0f);
+    }
+
+    drawButton("DONE", w * 0.5f - 110.0f, y + 226.0f, 220.0f, 44.0f, true, false, [&]() { model.saveRun(); },
+               15.0f, false, MenuItem::Done, model.cursor());
+    auto lbl = controlLabels(model.style);
+    std::string note = (model.style == ControlStyle::Keyboard)
+        ? "TYPE YOUR INITIALS   RETURN: DONE"
+        : ("UP / DOWN: LETTER   " + std::string(lbl.go) + ": NEXT");
+    drawText(uiRT_.Get(), uiBrush_.Get(), note, w * 0.5f, y + 286.0f, withAlpha(kCream, 0.7f), 10.0f, 0.5f);
+}
+
+void HudAndUI::drawScorePanel(GameModel& model, float w, float h) {
+    MenuItem cur = model.cursor();
+    const Game& g = *model.game;
+    bool after = g.survival;
+
+    float cw = 620.0f, ch = 304.0f;
+    float x = (w - cw) * 0.5f, y = (h - ch) * 0.5f;
+    uiBrush_->SetColor(withAlpha(kInk, 0.94f));
+    uiRT_->FillRectangle(D2D1::RectF(x, y, x + cw, y + ch), uiBrush_.Get());
+
+    float lx = x + 18.0f, ly = y + 26.0f;
+    drawText(uiRT_.Get(), uiBrush_.Get(), "SURVIVAL SCORES", lx, ly, kCream, 20.0f, 0.0f, false, true);
+    ly += 24.0f;
+
+    auto drawRow = [&](const std::string& n, const std::string& name, const std::string& score,
+                       const std::string& tm, const std::string& dodged, const std::string& jet,
+                       const std::string& lvl, D2D1_COLOR_F col) {
+        drawText(uiRT_.Get(), uiBrush_.Get(), n,      lx + 0.0f,   ly, col, 11.0f, 0.0f);
+        drawText(uiRT_.Get(), uiBrush_.Get(), name,   lx + 24.0f,  ly, col, 11.0f, 0.0f);
+        drawText(uiRT_.Get(), uiBrush_.Get(), score,  lx + 136.0f, ly, col, 11.0f, 1.0f);
+        drawText(uiRT_.Get(), uiBrush_.Get(), tm,     lx + 192.0f, ly, col, 11.0f, 1.0f);
+        drawText(uiRT_.Get(), uiBrush_.Get(), dodged, lx + 254.0f, ly, col, 11.0f, 1.0f);
+        drawText(uiRT_.Get(), uiBrush_.Get(), jet,    lx + 326.0f, ly, col, 11.0f, 1.0f);
+        drawText(uiRT_.Get(), uiBrush_.Get(), lvl,    lx + 392.0f, ly, col, 11.0f, 1.0f);
+        ly += 22.0f;
+    };
+
+    drawRow("", "NAME", "SCORE", "TIME", "DODGED", "JET", "LEVEL", withAlpha(kCream, 0.6f));
+    for (int i = 0; i < ScoreBoard::kSize; ++i) {
+        const ScoreBoard::Entry* e = (i < static_cast<int>(model.board.entries.size())) ? &model.board.entries[i] : nullptr;
+        bool mine = after && model.place && (*model.place == i);
+        D2D1_COLOR_F col = mine ? medalColor(Medal::Gold) : (e ? kCream : withAlpha(kCream, 0.35f));
+        std::string jetName = "-", lvlName = "-";
+        if (e) {
+            if (e->jet >= 0 && e->jet <= 1) jetName = airframeName(static_cast<Airframe>(e->jet));
+            if (e->level >= 0 && e->level <= 3) lvlName = difficultyName(static_cast<Difficulty>(e->level));
+        }
+        drawRow(std::to_string(i + 1),
+                e ? e->name : "---",
+                e ? std::to_string(e->score) : "-",
+                e ? formatClock(static_cast<float>(e->seconds)) : "-",
+                e ? std::to_string(e->dodged) : "-",
+                jetName, lvlName, col);
+    }
+
+    float rx = x + cw - 188.0f, ry = y + 24.0f;
+    if (after) {
+        const char* outTitle = g.outcome == Outcome::ShotDown ? "SHOT DOWN"
+                             : (g.outcome == Outcome::Crashed ? "CRASHED" : "LEFT THE AREA");
+        drawText(uiRT_.Get(), uiBrush_.Get(), outTitle, rx, ry, kCream, 18.0f, 0.0f, false, true);
+        drawText(uiRT_.Get(), uiBrush_.Get(), "SCORE " + std::to_string(g.score()), rx, ry + 24.0f, kAccent, 14.0f);
+        drawText(uiRT_.Get(), uiBrush_.Get(), "TIME " + formatClock(g.survived()) + "   WAVE " + std::to_string(g.wave),
+                 rx, ry + 44.0f, withAlpha(kCream, 0.8f), 11.0f);
+        drawText(uiRT_.Get(), uiBrush_.Get(), "MISSILES DODGED " + std::to_string(g.evaded),
+                 rx, ry + 62.0f, withAlpha(kCream, 0.8f), 11.0f);
+        ry += 84.0f;
+        drawButton("TRY AGAIN", rx, ry, 170.0f, 44.0f, true, false, [&]() { model.start(); }, 15.0f, false, MenuItem::Again, cur); ry += 52.0f;
+        drawButton("REPLAY", rx, ry, 170.0f, 44.0f, false, false, [&]() { model.openReplay(); }, 15.0f, false, MenuItem::Replay, cur); ry += 52.0f;
+        drawButton("MAIN MENU", rx, ry, 170.0f, 44.0f, false, false, [&]() { model.toMenu(); }, 15.0f, false, MenuItem::Quit, cur);
+    } else {
+        bool jetLocked = model.locked(model.airframe);
+        drawButton("START", rx, ry, 170.0f, 44.0f, true, false, [&]() { model.startSurvival(); },
+                   15.0f, false, MenuItem::Survival, cur, jetLocked ? 0.45f : 1.0f); ry += 52.0f;
+        drawButton("BACK", rx, ry, 170.0f, 44.0f, false, false, [&]() { model.screen = Screen::Menu; },
+                   15.0f, false, MenuItem::Quit, cur);
+    }
 }
 
 void HudAndUI::drawSettings(GameModel& model, float w, float h, bool isFullscreen, std::function<void()> toggleFullscreen) {
+    MenuItem cur = model.cursor();
     uiBrush_->SetColor({0, 0, 0, 0.5f});
     uiRT_->FillRectangle(D2D1::RectF(0, 0, w, h), uiBrush_.Get());
 
@@ -1310,29 +1900,32 @@ void HudAndUI::drawSettings(GameModel& model, float w, float h, bool isFullscree
     float lx = x + 18.0f, rx = lx + 306.0f, ty = y + 52.0f;
     drawToggle("First-person view", "HUD and pitch ladder only.", lx, ty, 280.0f, model.firstPerson, false, [&]() {
         model.firstPerson = !model.firstPerson; model.saveSettings();
-    });
+    }, MenuItem::FirstPerson, cur);
     drawToggle("Sharper graphics", "Full resolution, no PS1 look.", lx, ty + 46.0f, 280.0f, model.sharp, false, [&]() {
         model.sharp = !model.sharp; model.saveSettings();
-    });
+    }, MenuItem::Sharp, cur);
     drawToggle("Invert pitch", "Stick forward or W to climb.", lx, ty + 92.0f, 280.0f, model.invert, false, [&]() {
         model.invert = !model.invert; model.saveSettings();
-    });
-    drawToggle("Fullscreen", "Borderless fullscreen (or F11).", lx, ty + 138.0f, 280.0f, isFullscreen, false, std::move(toggleFullscreen));
+    }, MenuItem::Invert, cur);
+    drawToggle("Fullscreen", "Borderless fullscreen (or F11).", lx, ty + 138.0f, 280.0f, isFullscreen, false,
+               std::move(toggleFullscreen), MenuItem::Fullscreen, cur);
 
     drawToggle("PS1 dithering", "15-bit colour, 4x4 dot pattern.", rx, ty, 280.0f, model.dither, model.sharp, [&]() {
         model.dither = !model.dither; model.saveSettings();
-    });
+    }, MenuItem::Dither, cur);
     drawToggle("Vertex wobble", "PS1-style jittery edges.", rx, ty + 46.0f, 280.0f, model.wobble, model.sharp, [&]() {
         model.wobble = !model.wobble; model.saveSettings();
-    });
+    }, MenuItem::Wobble, cur);
     drawToggle("Sound", "Engine, missiles and explosions.", rx, ty + 92.0f, 280.0f, model.sound, false, [&]() {
         model.setSound(!model.sound);
-    });
+    }, MenuItem::Sound, cur);
 
-    drawButton("DONE", x + 18.0f, y + ch - 56.0f, 586.0f, 44.0f, true, false, [&]() { model.settingsOpen = false; });
+    drawButton("DONE", x + 18.0f, y + ch - 56.0f, 586.0f, 44.0f, true, false,
+               [&]() { model.settingsOpen = false; }, 15.0f, false, MenuItem::Done, cur);
 }
 
 void HudAndUI::drawTrophies(GameModel& model, float w, float h) {
+    MenuItem cur = model.cursor();
     uiBrush_->SetColor({0, 0, 0, 0.5f});
     uiRT_->FillRectangle(D2D1::RectF(0, 0, w, h), uiBrush_.Get());
 
@@ -1342,9 +1935,9 @@ void HudAndUI::drawTrophies(GameModel& model, float w, float h) {
     uiRT_->FillRectangle(D2D1::RectF(x, y, x + cw, y + ch), uiBrush_.Get());
 
     drawText(uiRT_.Get(), uiBrush_.Get(), "TROPHIES", x + 18.0f, y + 32.0f, kCream, 20.0f, 0.0f, false, true);
-    drawButton("DONE", x + cw - 108.0f, y + 12.0f, 90.0f, 40.0f, true, false, [&]() { model.trophiesOpen = false; });
+    drawButton("DONE", x + cw - 108.0f, y + 12.0f, 90.0f, 40.0f, true, false,
+               [&]() { model.trophiesOpen = false; }, 15.0f, false, MenuItem::Done, cur);
 
-    // 13-stage medal strip
     float my = y + 82.0f;
     for (int n = 1; n <= Game::finalSortie(); ++n) {
         float cx = x + 36.0f + static_cast<float>(n - 1) * 46.0f;
@@ -1352,7 +1945,6 @@ void HudAndUI::drawTrophies(GameModel& model, float w, float h) {
         drawText(uiRT_.Get(), uiBrush_.Get(), std::to_string(n), cx, my + 26.0f, withAlpha(kCream, 0.8f), 11.0f, 0.5f);
     }
 
-    // 2x4 trophy grid
     float gy = y + 136.0f;
     for (size_t i = 0; i < kAllTrophies.size(); ++i) {
         Trophy t = kAllTrophies[i];
@@ -1367,22 +1959,71 @@ void HudAndUI::drawTrophies(GameModel& model, float w, float h) {
 
 void HudAndUI::drawReplayPanel(GameModel& model, float w, float h) {
     if (!model.replay) return;
+    MenuItem cur = model.cursor();
     auto& r = *model.replay;
+    const Game& g = *r.game;
 
     drawText(uiRT_.Get(), uiBrush_.Get(), "MISSION REPLAY", 16.0f, 24.0f, kCream, 20.0f, 0.0f, false, true);
-    drawText(uiRT_.Get(), uiBrush_.Get(), r.game->stage.name, 16.0f, 44.0f, kAccent, 12.0f);
+    drawText(uiRT_.Get(), uiBrush_.Get(), g.stage.name, 16.0f, 44.0f, kAccent, 12.0f);
 
-    drawButton(r.follow ? "WHOLE MAP" : "FOLLOW JET", w - 220.0f, 12.0f, 120.0f, 40.0f, false, false, [&]() {
+    drawButton(r.follow ? "WHOLE MAP" : "FOLLOW JET", w - 230.0f, 12.0f, 120.0f, 40.0f, false, false, [&]() {
         r.follow = !r.follow; r.zoom = 1.0f;
-    }, 13.0f);
-    drawButton("DONE", w - 92.0f, 12.0f, 80.0f, 40.0f, true, false, [&]() { model.closeReplay(); }, 13.0f);
+    }, 13.0f, false, MenuItem::Follow, cur);
+    drawButton(g.survival ? "SCORES" : "RESULTS", w - 104.0f, 12.0f, 92.0f, 40.0f, false, false,
+               [&]() { model.closeReplay(); }, 13.0f, false, MenuItem::Done, cur);
 
+    // Top-left compact summary card
+    int extraLines = (model.newJet ? 1 : 0) + static_cast<int>(model.newTrophies.size());
+    float sumH = 44.0f + static_cast<float>(extraLines) * 16.0f;
+    float sumW = 246.0f;
+    float sx0 = 12.0f, sy0 = 60.0f;
+    uiBrush_->SetColor(withAlpha(kInk, 0.75f));
+    uiRT_->FillRectangle(D2D1::RectF(sx0, sy0, sx0 + sumW, sy0 + sumH), uiBrush_.Get());
+    float tx = sx0 + 10.0f;
+    if (!g.survival) {
+        drawMedalIcon(sx0 + 24.0f, sy0 + 22.0f, 30.0f, g.medal());
+        tx = sx0 + 48.0f;
+    }
+    std::string head = g.survival
+        ? ("SURVIVED " + formatClock(g.survived()))
+        : (g.outcome == Outcome::Success ? (model.campaignDone() ? "CAMPAIGN WON" : "MISSION COMPLETE") : "MISSION FAILED");
+    drawText(uiRT_.Get(), uiBrush_.Get(), head, tx, sy0 + 14.0f, kCream, 12.0f);
+    std::string sub = (g.outcome == Outcome::Success)
+        ? (std::string(medalName(g.medal())) + "  " + std::to_string(g.rating()) + "/100  SCORE " + std::to_string(g.score()))
+        : ("SCORE " + std::to_string(g.score()));
+    drawText(uiRT_.Get(), uiBrush_.Get(), sub, tx, sy0 + 30.0f, kAccent, 11.0f);
+    float ey = sy0 + 46.0f;
+    if (model.newJet) {
+        drawText(uiRT_.Get(), uiBrush_.Get(), "NEW JET: GHOST", tx, ey, medalColor(Medal::Gold), 11.0f);
+        ey += 16.0f;
+    }
+    for (Trophy t : model.newTrophies) {
+        drawText(uiRT_.Get(), uiBrush_.Get(), trophyTitle(t), tx, ey, medalColor(Medal::Gold), 11.0f);
+        ey += 16.0f;
+    }
+
+    // Top-right action buttons
+    float bx = w - 162.0f, by = 60.0f;
+    if (model.canContinue()) {
+        drawButton("NEXT MISSION", bx, by, 150.0f, 40.0f, true, false, [&]() { model.nextSortie(); },
+                   13.0f, false, MenuItem::Next, cur);
+        by += 48.0f;
+    }
+    drawButton(g.outcome == Outcome::Success ? "FLY AGAIN" : "TRY AGAIN", bx, by, 150.0f, 40.0f,
+               !model.canContinue(), false, [&]() { model.start(); }, 13.0f, false, MenuItem::Again, cur);
+    by += 48.0f;
+    drawButton("MAIN MENU", bx, by, 150.0f, 40.0f, false, false, [&]() { model.toMenu(); },
+               13.0f, false, MenuItem::Quit, cur);
+
+    // Bottom playback bar
     float barY = h - 62.0f;
     uiBrush_->SetColor(withAlpha(kInk, 0.75f));
     uiRT_->FillRectangle(D2D1::RectF(0, barY, w, h), uiBrush_.Get());
 
-    drawButton(r.playing ? "PAUSE" : "PLAY", 12.0f, barY + 9.0f, 80.0f, 44.0f, true, false, [&]() { r.toggle(); }, 13.0f);
-    drawButton("x" + std::to_string(static_cast<int>(r.speed)), 104.0f, barY + 9.0f, 56.0f, 44.0f, false, false, [&]() { r.cycleSpeed(); }, 13.0f);
+    drawButton(r.playing ? "PAUSE" : "PLAY", 12.0f, barY + 9.0f, 80.0f, 44.0f, true, false,
+               [&]() { r.toggle(); }, 13.0f, false, MenuItem::Play, cur);
+    drawButton("x" + std::to_string(static_cast<int>(r.speed)), 104.0f, barY + 9.0f, 56.0f, 44.0f, false, false,
+               [&]() { r.cycleSpeed(); }, 13.0f, false, MenuItem::Speed, cur);
 
     float sx = 176.0f, sw = std::max(80.0f, w - 310.0f), sy = barY + 31.0f;
     uiBrush_->SetColor(withAlpha(kCream, 0.25f));
@@ -1392,6 +2033,7 @@ void HudAndUI::drawReplayPanel(GameModel& model, float w, float h) {
     uiRT_->FillRectangle(D2D1::RectF(sx, sy - 2, sx + sw * prog, sy + 2), uiBrush_.Get());
     uiBrush_->SetColor(kCream);
     uiRT_->FillEllipse(D2D1::Ellipse({sx + sw * prog, sy}, 7.0f, 7.0f), uiBrush_.Get());
+    drawFocusRing(sx, barY + 14.0f, sw, 34.0f, cur == MenuItem::Scrub);
 
     replaySliderScreen_ = {sx * uiScale_, (barY + 8.0f) * uiScale_, sw * uiScale_, 46.0f * uiScale_};
     hits_.push_back({replaySliderScreen_, nullptr, true});
@@ -1423,7 +2065,6 @@ void HudAndUI::onMouseDown(float px, float py, GameModel& model, std::function<v
     mouseX_ = px;
     mouseY_ = py;
 
-    // Check panel hit items first
     for (auto it = hits_.rbegin(); it != hits_.rend(); ++it) {
         if (containsPt(px, py, it->rect.x, it->rect.y, it->rect.w, it->rect.h)) {
             if (it->isSlider && model.replay) {

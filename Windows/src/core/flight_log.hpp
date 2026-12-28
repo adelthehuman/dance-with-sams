@@ -7,8 +7,10 @@
 #include <optional>
 #include <algorithm>
 #include <utility>
+#include <limits>
 #include "math.hpp"
 #include "aircraft.hpp"
+#include "strike.hpp"
 
 namespace dws {
 
@@ -16,6 +18,7 @@ class FlightLog {
 public:
     static constexpr float kJetStep = 0.1f;
     static constexpr float kTrackStep = 0.2f;
+    static constexpr float kCiwsRoundLife = 4.2f;
 
     struct Sample {
         V3 pos;
@@ -31,8 +34,10 @@ public:
         std::vector<V3> points;
         std::optional<float> end;
         bool hit = false;
+        std::optional<float> lit;
 
-        Track(Kind k, float t, const V3& p) : kind(k), born(t), points{p} {}
+        Track(Kind k, float t, const V3& p)
+            : kind(k), born(t), points{p}, lit(k == Kind::Missile ? std::optional<float>(t) : std::nullopt) {}
 
         std::optional<V3> pos(float t) const {
             float limit = end.has_value() ? *end : std::numeric_limits<float>::infinity();
@@ -48,16 +53,79 @@ public:
     };
 
     struct Blast { float t; V3 pos; float size; };
+    struct Fireball { V3 pos; float radius; float fade; };
+    struct Bang { float level; float pitch; float far; };
+    struct Shot { float t; V3 pos; V3 vel; bool orange; };
+    struct LiveRound { V3 pos; V3 vel; float age; bool orange; };
     struct Note { float t; std::string text; };
 
     std::vector<Sample> jet;
     std::vector<std::shared_ptr<Track>> tracks;
     std::vector<Blast> blasts;
+    std::vector<Shot> shots;
     std::vector<Note> notes;
     std::unordered_map<int, float> structureLost;
     std::unordered_map<int, float> siteLost;
     std::unordered_map<int, float> gunLost;
     float length = 0.0f;
+
+    std::optional<Fireball> fireball(float t, float linger) const {
+        const Blast* b = nullptr;
+        for (auto it = blasts.rbegin(); it != blasts.rend(); ++it) {
+            if (it->size >= 900.0f && it->t <= t) { b = &(*it); break; }
+        }
+        if (!b) return std::nullopt;
+        Shock wave(b->pos, b->t, true);
+        float full = Shock::reachTime();
+        float fade = (t - b->t - full) / linger;
+        if (fade >= 1.0f) return std::nullopt;
+        return Fireball{b->pos, std::min(wave.radius(t), Shock::kSafeRadius), std::max(0.0f, fade)};
+    }
+
+    std::vector<Bang> bangs(float a, float b, const V3& ear, int most = 3) const {
+        std::vector<Bang> out;
+        if (b <= a) return out;
+        for (const auto& x : blasts) {
+            if (x.t <= a || x.t > b || x.size <= 5.0f) continue;
+            float d = distance(x.pos, ear);
+            if (x.size >= 900.0f) {
+                out.push_back({2.4f, 0.34f, 800.0f});
+            } else {
+                float loud = x.size >= 40.0f ? 1.0f : (x.size >= 20.0f ? 0.8f : 0.55f);
+                out.push_back({loud / (1.0f + d / 7000.0f), 1.0f, d / 4.0f});
+            }
+        }
+        std::sort(out.begin(), out.end(), [](const Bang& x, const Bang& y) { return x.level > y.level; });
+        if (static_cast<int>(out.size()) > most) out.resize(static_cast<size_t>(most));
+        return out;
+    }
+
+    std::vector<LiveRound> gunfire(float t) const {
+        auto firstAfter = [&](float x) -> size_t {
+            size_t a = 0, b = shots.size();
+            while (a < b) {
+                size_t m = (a + b) / 2;
+                if (shots[m].t > x) b = m;
+                else a = m + 1;
+            }
+            return a;
+        };
+        size_t lo = firstAfter(t - kCiwsRoundLife);
+        size_t hi = firstAfter(t);
+        std::vector<LiveRound> out;
+        out.reserve(hi > lo ? hi - lo : 0);
+        for (size_t i = lo; i < hi; ++i) {
+            const auto& s = shots[i];
+            float a = t - s.t;
+            out.push_back({
+                s.pos + s.vel * a - V3{0.0f, 0.5f * kGravity * a * a, 0.0f},
+                s.vel - V3{0.0f, kGravity * a, 0.0f},
+                a,
+                s.orange
+            });
+        }
+        return out;
+    }
 
     void record(float t, const Aircraft& j) {
         length = t;

@@ -118,7 +118,7 @@ private:
     ComPtr<ID3D11SamplerState> pointSamp_, fineSamp_, cloudFineSamp_;
     ComPtr<ID3D11BlendState> blendOpaque_, blendAlpha_, blendAdd_, blendPremul_;
     ComPtr<ID3D11DepthStencilState> depthOn_, depthRead_, depthOff_;
-    ComPtr<ID3D11RasterizerState> rastNormal_, rastDecal_;
+    ComPtr<ID3D11RasterizerState> rastNormal_, rastDecal_, rastRoad_;
 
     ComPtr<ID3D11Texture2D> texArray_;
     ComPtr<ID3D11ShaderResourceView> texArraySRV_;
@@ -131,8 +131,9 @@ private:
     bool rtSharp_ = false;
     UINT msaaQuality_ = 0;
 
+    GpuMesh ghost_, doorL_, doorR_;
     GpuMesh jet_, wingL_, wingR_, bomb_, missile_, samBase_, samDead_, launcher_, dish_;
-    GpuMesh shadow_, brakePanel_, gear_, runway_, gunBase_, gunBarrels_, plane_;
+    GpuMesh shadow_, brakePanel_, gear_, runway_, gunBase_, gunBarrels_, plane_, roads_;
     std::vector<GpuChunk> chunks_;
     std::vector<std::pair<GpuMesh, GpuMesh>> structures_;
     Theme theme_;
@@ -143,10 +144,10 @@ private:
     void updateFrameCB(const FrameCB& f);
     void put(const GpuMesh& m, const V3& p, const Camera& cam, const std::optional<Quat>& r = std::nullopt,
              const V4& tint = {1, 1, 1, 1}, const V4& k = {1, 1, 0, 1}, float scale = 1.0f);
-    void putJet(const V3& p, const Quat& r, float sweep, const Camera& cam, float scale = 1.0f);
+    void putJet(const Game& g, const V3& p, const Quat& r, float sweep, const Camera& cam, bool isReplay, float scale = 1.0f);
     void drawSprites(const Game& g, const Camera& cam, const V3& right, const V3& up, bool fp);
     void drawRain(const Camera& cam, const Game& g);
-    void drawReplaySprites(const ReplayView& r, const Camera& cam, const V3& right, const V3& up);
+    void drawReplaySprites(const ReplayView& r, const Game& g, const Camera& cam, const V3& right, const V3& up);
 };
 
 } // namespace dws

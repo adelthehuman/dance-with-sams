@@ -7,17 +7,18 @@
 
 namespace dws {
 
-enum class MapKind { Island, Desert, River, Snow, Ocean, City };
+enum class MapKind { Island, Desert, River, Snow, Ocean, City, Mountains };
 enum class Sky { Day, Dusk, Night, Rain, Fog, Storm };
 
 inline const char* mapKindName(MapKind m) {
     switch (m) {
-        case MapKind::Island: return "ISLAND";
-        case MapKind::Desert: return "DESERT";
-        case MapKind::River:  return "RIVER";
-        case MapKind::Snow:   return "SNOW";
-        case MapKind::Ocean:  return "OCEAN";
-        case MapKind::City:   return "CITY";
+        case MapKind::Island:    return "ISLAND";
+        case MapKind::Desert:    return "DESERT";
+        case MapKind::River:     return "RIVER";
+        case MapKind::Snow:      return "SNOW";
+        case MapKind::Ocean:     return "OCEAN";
+        case MapKind::City:      return "CITY";
+        case MapKind::Mountains: return "MOUNTAINS";
     }
     return "ISLAND";
 }
@@ -54,8 +55,9 @@ struct SAMZone {
             case MapKind::Desert: return {1600.0f, 6000.0f, {0.0f, 160.0f}, std::nullopt};
             case MapKind::River:  return {1400.0f, 5800.0f, {40.0f, 420.0f}, RangeF{950.0f, 3200.0f}};
             case MapKind::Snow:   return {1500.0f, 5400.0f, {0.0f, 420.0f}, std::nullopt};
-            case MapKind::Ocean:  return {1500.0f, 5600.0f, {-50.0f, 150.0f}, std::nullopt};
-            case MapKind::City:   return {3500.0f, 5600.0f, {0.0f, 200.0f}, std::nullopt};
+            case MapKind::Ocean:     return {1500.0f, 5600.0f, {-50.0f, 150.0f}, std::nullopt};
+            case MapKind::Mountains: return {1100.0f, 8200.0f, {40.0f, 1300.0f}, std::nullopt};
+            case MapKind::City:      return {3500.0f, 5600.0f, {0.0f, 200.0f}, std::nullopt};
         }
         return {};
     }
@@ -97,6 +99,11 @@ struct Stage {
             {11, "LAST DANCE",  MapKind::City,   Sky::Night, 6, 30.0f, 5, 3},
         };
         return kStages;
+    }
+
+    static const Stage& survival() {
+        static const Stage kSurvival = {14, "SURVIVAL", MapKind::Mountains, Sky::Dusk, 24, 17.0f, 0, 0};
+        return kSurvival;
     }
 
     static const Stage& number(int n) {

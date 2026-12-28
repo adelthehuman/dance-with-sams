@@ -132,7 +132,8 @@ float4 postF(SOut i) : SV_Target {
     float2 size = float2(tw, th);
     uint2 p = uint2(clamp((float2(i.ndc.x, -i.ndc.y) * 0.5 + 0.5) * size, float2(0.0, 0.0), size - 1.0));
     float3 c = postTex.Load(int3(p, 0)).rgb;
-    c = lerp(c, float3(0.9, 0.12, 0.05), cam.w * 0.55);
+    c = lerp(c, float3(0.9, 0.12, 0.05), max(cam.w, 0.0) * 0.55);
+    c = lerp(c, float3(1.0, 0.98, 0.93), max(-cam.w, 0.0));
     if (light.w > 0.5) {
         float d = (bayer[(p.y & 3) * 4 + (p.x & 3)] + 0.5) / 16.0 - 0.5;
         c = floor(clamp(c, 0.0, 1.0) * 31.0 + 0.5 + d) / 31.0;

@@ -3,6 +3,7 @@
 #include <vector>
 #include <array>
 #include <optional>
+#include <unordered_set>
 #include <cmath>
 #include <algorithm>
 #include "../core/math.hpp"
@@ -115,6 +116,32 @@ namespace Models {
         return b;
     }
 
+    inline Builder ghost() {
+        Builder b;
+        V3 grey{0.47f, 0.51f, 0.57f}, dark{0.34f, 0.37f, 0.43f}, black{0.05f, 0.05f, 0.06f};
+        b.loft({{-9.4f, 0.03f, 0.03f, 0.0f}, {-7.4f, 0.55f, 0.36f, 0.02f}, {-5.4f, 0.92f, 0.6f, 0.1f},
+                {-3.0f, 1.3f, 0.72f, 0.12f}, {1.5f, 1.9f, 0.62f, 0.08f}, {5.6f, 1.75f, 0.42f, 0.06f}, {7.6f, 1.5f, 0.3f, 0.04f}},
+               6, grey, Tex::Panel, 0.0f, V3{0.14f, 0.13f, 0.13f});
+        b.loft({{-7.1f, 0.05f, 0.05f, 0.4f}, {-6.0f, 0.42f, 0.46f, 0.56f}, {-4.4f, 0.5f, 0.6f, 0.68f}, {-2.3f, 0.2f, 0.2f, 0.78f}},
+               6, {0.4f, 0.33f, 0.16f}, Tex::Plain);
+        for (float s : {-1.0f, 1.0f}) {
+            b.box({s * 1.5f, -0.18f, -1.4f}, {0.5f, 0.5f, 2.2f}, dark, Tex::Panel, std::nullopt, std::nullopt, 4.0f);
+            b.quad({s * 1.02f, 0.3f, -3.62f}, {s * 1.98f, 0.3f, -3.62f},
+                   {s * 1.98f, -0.66f, -3.62f}, {s * 1.02f, -0.66f, -3.62f}, black, Tex::Plain, {1, 1}, V3{0, 0, -1});
+            b.plate({s * 1.4f, 0.05f, -2.6f}, {s * 6.6f, -0.02f, 2.3f}, {s * 6.6f, -0.02f, 3.5f}, {s * 1.4f, 0.05f, 4.9f}, 0.1f, grey, Tex::Panel);
+            b.plate({s * 1.5f, 0.02f, 4.9f}, {s * 4.3f, -0.05f, 6.9f}, {s * 4.1f, -0.05f, 8.1f}, {s * 1.5f, 0.02f, 8.4f}, 0.07f, dark, Tex::Panel);
+            b.plate({s * 1.5f, 0.35f, 3.3f}, {s * 3.0f, 2.7f, 5.3f}, {s * 3.0f, 2.7f, 6.9f}, {s * 1.5f, 0.35f, 6.6f}, 0.08f, dark, Tex::Panel);
+            b.box({s * 0.75f, 0.04f, 7.7f}, {0.55f, 0.26f, 0.7f}, {0.2f, 0.19f, 0.19f}, Tex::Plain);
+        }
+        return b;
+    }
+
+    inline Builder bayDoor(float s) {
+        Builder b;
+        b.plate({0, 0, -2.2f}, {-s * 0.62f, 0, -2.0f}, {-s * 0.62f, 0, 2.0f}, {0, 0, 2.2f}, 0.03f, {0.8f, 0.8f, 0.78f}, Tex::Panel);
+        return b;
+    }
+
     inline Builder wing(float s) {
         Builder b;
         b.plate({0, 0, -1.25f}, {s * 6.2f, -0.06f, 0.95f}, {s * 6.2f, -0.06f, 1.95f}, {0, 0, 1.75f}, 0.08f, {0.6f, 0.64f, 0.7f}, Tex::Camo);
@@ -160,7 +187,8 @@ namespace Models {
 
     inline Builder gunBase() {
         Builder b;
-        b.box({0, 0.9f, 0}, {2, 0.9f, 2.4f}, {0.4f, 0.42f, 0.3f}, Tex::Camo, std::nullopt, std::nullopt, 5.0f);
+        b.box({0, 0.8f, 0}, {1.9f, 0.8f, 1.9f}, {0.5f, 0.52f, 0.54f}, Tex::Panel, std::nullopt, std::nullopt, 4.0f);
+        for (float x : {-1.25f, 1.25f}) b.box({x, 2.5f, 0.2f}, {0.22f, 1.1f, 0.7f}, {0.6f, 0.62f, 0.64f}, Tex::Plain);
         const float walls[4][4] = {{0, -5, 5, 0.9f}, {0, 5, 5, 0.9f}, {-5, 0, 0.9f, 5}, {5, 0, 0.9f, 5}};
         for (auto& w : walls) b.box({w[0], 0.7f, w[1]}, {w[2], 0.7f, w[3]}, {0.6f, 0.52f, 0.36f}, Tex::Sand, std::nullopt, std::nullopt, 4.0f);
         return b;
@@ -168,8 +196,11 @@ namespace Models {
 
     inline Builder gunBarrels() {
         Builder b;
-        b.box({0, 0, 0.4f}, {0.9f, 0.6f, 1.1f}, {0.33f, 0.36f, 0.26f}, Tex::Panel, std::nullopt, std::nullopt, 3.0f);
-        for (float x : {-0.5f, 0.5f}) b.box({x, 0.1f, -2.6f}, {0.13f, 0.13f, 2.2f}, {0.14f, 0.15f, 0.15f}, Tex::Plain);
+        b.box({0, 0, 0.3f}, {0.85f, 0.6f, 1.2f}, {0.55f, 0.57f, 0.6f}, Tex::Panel, std::nullopt, std::nullopt, 3.0f);
+        b.box({0, -0.9f, 0.2f}, {0.6f, 0.35f, 0.6f}, {0.4f, 0.42f, 0.45f}, Tex::Plain);
+        b.loft({{-3.6f, 0.2f, 0.2f, 0}, {-3.3f, 0.26f, 0.26f, 0}, {-0.8f, 0.26f, 0.26f, 0}}, 6, {0.13f, 0.14f, 0.15f}, Tex::Plain, 0.0f, V3{0.05f, 0.05f, 0.05f});
+        b.box({0, 1.7f, 0.3f}, {0.8f, 1.1f, 0.8f}, {0.93f, 0.94f, 0.95f}, Tex::Plain);
+        b.box({0, 3.0f, 0.3f}, {0.55f, 0.25f, 0.55f}, {0.93f, 0.94f, 0.95f}, Tex::Plain);
         return b;
     }
 
@@ -228,6 +259,29 @@ namespace Models {
                 b.box({0, 11.5f, -44}, {5, 2.5f, 6}, {0.5f, 0.53f, 0.58f}, Tex::Panel, std::nullopt, std::nullopt, 5.0f);
                 b.box({0, 12, -54}, {0.6f, 0.6f, 7}, {0.3f, 0.32f, 0.35f}, Tex::Plain);
                 b.box({0, 9.3f, 66}, {11, 0.3f, 14}, {0.9f, 0.9f, 0.9f}, Tex::Stripes, std::nullopt, std::nullopt, 14.0f);
+                break;
+            }
+            case Structure::Kind::Plant: {
+                auto up = [&](float x, float z, const std::vector<std::pair<float, float>>& rings, const V3& c, Tex t) {
+                    auto pt = [&](std::pair<float, float> q, int k) -> V3 {
+                        float a = static_cast<float>(k) / 12.0f * 2.0f * kPi;
+                        return {x + std::cos(a) * q.second, q.first, z + std::sin(a) * q.second};
+                    };
+                    for (size_t i = 0; i + 1 < rings.size(); ++i) {
+                        for (int k = 0; k < 12; ++k) {
+                            V3 a = pt(rings[i], k), e = pt(rings[i], k + 1), d = pt(rings[i + 1], k + 1), f = pt(rings[i + 1], k);
+                            V3 m = (a + d) * 0.5f;
+                            b.quad(a, e, d, f, c, t, {1, 2}, V3{m.x - x, 2.0f, m.z - z});
+                        }
+                    }
+                };
+                up(0.0f, 6.0f, {{0, 27}, {22, 27}, {36, 23}, {46, 14}, {50, 0.5f}}, {0.82f, 0.82f, 0.78f}, Tex::Concrete);
+                for (float side : {-1.0f, 1.0f}) {
+                    up(side * 48.0f, -18.0f, {{0, 21}, {26, 15}, {48, 12}, {68, 14}}, {0.74f, 0.72f, 0.68f}, Tex::Concrete);
+                    b.box({side * 46.0f, 8.0f, 34.0f}, {20, 8, 15}, {0.55f, 0.57f, 0.6f}, Tex::Windows, Tex::Concrete, std::nullopt, 16.0f);
+                    b.box({side * 46.0f, 61.0f, -18.0f}, {14.6f, 2, 14.6f}, {1, 1, 1}, Tex::Stripes, std::nullopt, std::nullopt, 12.0f);
+                }
+                b.box({0, 6, 44}, {22, 6, 9}, {0.6f, 0.58f, 0.52f}, Tex::Windows, Tex::Concrete, std::nullopt, 12.0f);
                 break;
             }
             case Structure::Kind::Hangar: {
@@ -387,6 +441,10 @@ struct Theme {
             case MapKind::Ocean:
                 t.water = {0.07f, 0.3f, 0.52f}; t.low = {0.34f, 0.46f, 0.22f};
                 break;
+            case MapKind::Mountains:
+                t.low = {0.3f, 0.4f, 0.22f}; t.high = {0.44f, 0.43f, 0.36f}; t.rock = {0.44f, 0.4f, 0.38f};
+                t.sand = t.low; t.plane = Tex::Grass; t.water = t.low; t.snowLine = 1050.0f;
+                break;
             case MapKind::City:
                 t.low = {0.38f, 0.44f, 0.26f}; t.sand = t.low; t.plane = Tex::Grass; t.water = t.low; t.snowLine = 9000.0f;
                 break;
@@ -436,8 +494,52 @@ struct ChunkBuild {
     float radius = 0.0f;
 };
 
+inline Builder buildRoadsGeometry(const Terrain& t, const Theme& th, const std::vector<std::shared_ptr<Lane>>& lanes) {
+    Builder b;
+    bool town = (t.map == MapKind::City);
+    constexpr float step = 16.0f, half = 7.0f;
+    V3 dirt = mix(th.sand, th.rock, 0.5f) * 0.72f;
+    V3 asphalt = V3{0.27f, 0.27f, 0.29f} * (th.night ? 0.6f : 1.0f);
+    for (const auto& l : lanes) {
+        if (!l || l->length <= 0.0f) continue;
+        bool hasLast = false;
+        V3 last0{}, last1{};
+        for (float s = 0.0f; s <= l->length + 1e-3f; s += step) {
+            V2 p = l->at(s);
+            V2 d = normalize(l->at(s + 6.0f) - l->at(s - 6.0f));
+            V2 r{-d.y * half, d.x * half};
+            V2 q0 = p - r, q1 = p + r;
+            V3 e0{q0.x, t.surface(q0.x, q0.y) + 0.4f, q0.y};
+            V3 e1{q1.x, t.surface(q1.x, q1.y) + 0.4f, q1.y};
+            if (hasLast) {
+                b.quad(last0, last1, e1, e0, town ? asphalt : dirt, town ? Tex::Concrete : Tex::Sand, {2, 2}, V3{0, 1, 0});
+            }
+            last0 = e0; last1 = e1; hasLast = true;
+        }
+    }
+    return b;
+}
+
 inline std::vector<ChunkBuild> buildTerrainGeometry(const Terrain& t, const Theme& th, const V3& base,
-                                                    const std::vector<V3>& sams, const std::vector<V3>& roads) {
+                                                    const std::vector<V3>& sams, const std::vector<V3>& depots,
+                                                    const std::vector<std::shared_ptr<Lane>>& lanes) {
+    auto packCell = [](int32_t x, int32_t y) -> uint64_t {
+        return (static_cast<uint64_t>(static_cast<uint32_t>(x)) << 32) | static_cast<uint32_t>(y);
+    };
+    std::unordered_set<uint64_t> paved;
+    for (const auto& l : lanes) {
+        if (!l) continue;
+        for (float s = 0.0f; s < l->length; s += 20.0f) {
+            V2 p = l->at(s) / 40.0f;
+            int32_t px = static_cast<int32_t>(std::floor(p.x));
+            int32_t py = static_cast<int32_t>(std::floor(p.y));
+            for (int32_t x = -1; x <= 1; ++x) {
+                for (int32_t y = -1; y <= 1; ++y) {
+                    paved.insert(packCell(px + x, py + y));
+                }
+            }
+        }
+    }
     constexpr int size = 20;
     constexpr float c = Terrain::kCell;
     std::vector<ChunkBuild> out;
@@ -496,9 +598,11 @@ inline std::vector<ChunkBuild> buildTerrainGeometry(const Terrain& t, const Them
                                 float u = rng.f(), v = rng.f();
                                 if (u + v > 1.0f) { u = 1.0f - u; v = 1.0f - v; }
                                 V3 p = a + (d - a) * u + (e - a) * v;
-                                bool nearRoad = false;
-                                for (const auto& rp : roads) if (flatLength(p - rp) < 420.0f) { nearRoad = true; break; }
-                                if (Airbase::keepClear(p.x, p.z) || nearRoad) continue;
+                                bool nearDepot = false;
+                                for (const auto& rp : depots) if (flatLength(p - rp) < 300.0f) { nearDepot = true; break; }
+                                uint64_t cell = packCell(static_cast<int32_t>(std::floor(p.x / 40.0f)),
+                                                         static_cast<int32_t>(std::floor(p.z / 40.0f)));
+                                if (Airbase::keepClear(p.x, p.z) || paved.count(cell) > 0 || nearDepot) continue;
                                 float h = rng.f(13.0f, 24.0f), w = h * 0.3f;
                                 V3 g = mix({0.14f, 0.3f, 0.13f}, th.low * 0.55f, 0.35f) * rng.f(0.8f, 1.2f);
                                 V3 r[4] = {{-w, 0, -w}, {w, 0, -w}, {w, 0, w}, {-w, 0, w}};

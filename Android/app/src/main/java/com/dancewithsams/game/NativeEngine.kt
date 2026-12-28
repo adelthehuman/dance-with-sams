@@ -1,5 +1,10 @@
 package com.dancewithsams.game
 
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
+
 object NativeEngine {
     init {
         System.loadLibrary("dancewithsams")
@@ -14,15 +19,19 @@ object NativeEngine {
     @JvmStatic external fun audioSilence()
     @JvmStatic external fun audioBoom(v: Float)
 
-    @JvmStatic external fun loadGame(sortie: Int, layout: Int, diff: Int, attract: Boolean)
+    @JvmStatic external fun loadGame(sortie: Int, layout: Int, diff: Int, airframe: Int, attract: Boolean)
+    @JvmStatic external fun loadSurvival(layout: Int, diff: Int, airframe: Int)
+    @JvmStatic external fun startKillCam(): Boolean
+    @JvmStatic external fun endKillCam()
     @JvmStatic external fun setInput(roll: Float, pitch: Float, throttle: Float, rudder: Float)
     @JvmStatic external fun dropBomb()
     @JvmStatic external fun releaseChaff()
     @JvmStatic external fun clearHitFlash()
 
     @JvmStatic external fun stepAndRender(
-        dt: Float, playing: Boolean, menu: Boolean,
-        firstPerson: Boolean, dither: Boolean, wobble: Boolean, sharp: Boolean, replayMode: Boolean
+        dt: Float, playing: Boolean, attract: Boolean,
+        firstPerson: Boolean, dither: Boolean, wobble: Boolean, sharp: Boolean,
+        replayMode: Boolean, killCamMode: Boolean
     ): Int
 
     @JvmStatic external fun openReplay()
@@ -36,6 +45,8 @@ object NativeEngine {
 
     @JvmStatic external fun getStageInfo(sortie: Int): String
     @JvmStatic external fun getFinalSortie(): Int
+    @JvmStatic external fun getAirframeBombs(airframe: Int, diff: Int): Int
+    @JvmStatic external fun getAirframeChaff(airframe: Int, diff: Int): Int
     @JvmStatic external fun getSnapshot(): FloatArray
     @JvmStatic external fun getSnapshotStrings(): String
 }
@@ -50,6 +61,7 @@ data class StageInfo(
     val moving: Int
 ) {
     companion object {
+        val SURVIVAL = StageInfo(0, "SURVIVAL", "MOUNTAINS", "DUSK", 24, 0, 0)
         fun load(sortie: Int): StageInfo {
             val parts = NativeEngine.getStageInfo(sortie).split("|")
             return StageInfo(
@@ -60,7 +72,25 @@ data class StageInfo(
     }
 }
 
-enum class Screen { MENU, TITLE, PLAYING, PAUSED, DEBRIEF, REPLAY }
+enum class Screen { MENU, TITLE, PLAYING, PAUSED, DEBRIEF, REPLAY, INITIALS, SCORES, KILLCAM }
+
+enum class MenuItem {
+    NONE,
+    MISSION, LEVEL, JET, FLY, SETTINGS, TROPHIES,
+    RESUME, RESTART, QUIT, NEXT, AGAIN, REPLAY,
+    GYRO, FIRST_PERSON, SHARP, INVERT, BOMB_LEFT, DITHER, WOBBLE, SOUND, DONE,
+    FOLLOW, PLAY, SPEED, SCRUB,
+    SURVIVAL, SCORES
+}
+
+enum class Airframe(val raw: Int, val label: String, val blurb: String) {
+    STRIKER(0, "STRIKER", "Heavy load. Built to take a hit."),
+    GHOST(1, "GHOST", "Hard to see on radar. Fragile.");
+
+    companion object {
+        fun fromRaw(v: Int): Airframe = if (v == 1) GHOST else STRIKER
+    }
+}
 
 enum class Difficulty(val raw: Int, val label: String) {
     EASY(0, "EASY"),
@@ -95,8 +125,150 @@ enum class Trophy(val raw: String, val title: String, val detail: String) {
     ACE("ace", "ACE", "Earn gold on every stage")
 }
 
+class ScoreBoard {
+    data class Entry(
+        val name: String,
+        val score: Int,
+        val seconds: Int,
+        val dodged: Int,
+        val jet: Int,
+        val level: Int
+    )
+
+    companion object {
+        const val SIZE = 10
+    }
+
+    val entries = ArrayList<Entry>()
+
+    fun makes(score: Int): Boolean =
+        score > 0 && (entries.size < SIZE || score > entries.last().score)
+
+    fun record(name: String, score: Int, seconds: Int, dodged: Int, jet: Int, level: Int): Int? {
+        if (!makes(score)) return null
+        val clean = sanitize(name)
+        val e = Entry(clean, score, seconds, dodged, jet, level)
+        var idx = entries.indexOfFirst { score > it.score }
+        if (idx < 0) idx = entries.size
+        entries.add(idx, e)
+        if (entries.size > SIZE) entries.removeAt(entries.lastIndex)
+        return idx
+    }
+
+    fun serialize(): String =
+        entries.joinToString(";") { "${it.name},${it.score},${it.seconds},${it.dodged},${it.jet},${it.level}" }
+
+    fun load(raw: String) {
+        entries.clear()
+        if (raw.isBlank()) return
+        for (part in raw.split(";")) {
+            val cols = part.split(",")
+            if (cols.size != 6) continue
+            val sc = cols[1].toIntOrNull() ?: continue
+            val sec = cols[2].toIntOrNull() ?: 0
+            val dod = cols[3].toIntOrNull() ?: 0
+            val jet = cols[4].toIntOrNull() ?: 0
+            val lvl = cols[5].toIntOrNull() ?: 1
+            entries.add(Entry(sanitize(cols[0]), sc, sec, dod, jet, lvl))
+        }
+        if (entries.size > SIZE) entries.subList(SIZE, entries.size).clear()
+    }
+
+    private fun sanitize(s: String): String {
+        val sb = StringBuilder()
+        for (c in s.uppercase()) {
+            if (c in 'A'..'Z' && sb.length < 3) sb.append(c)
+        }
+        while (sb.length < 3) sb.append('A')
+        return sb.toString()
+    }
+}
+
+class Initials(initial: String = "AAA") {
+    private val letters = CharArray(3) { 'A' }
+    var slot: Int = 0
+        set(value) { field = value.coerceIn(0, 2) }
+
+    init {
+        setText(initial)
+    }
+
+    fun setText(s: String) {
+        val up = s.uppercase().filter { it in 'A'..'Z' }
+        for (i in 0..2) letters[i] = if (i < up.length) up[i] else 'A'
+        slot = 0
+    }
+
+    val text: String get() = String(letters)
+
+    fun turn(i: Int, delta: Int) {
+        val k = i.coerceIn(0, 2)
+        val n = ((letters[k] - 'A') + delta).mod(26)
+        letters[k] = ('A'.code + n).toChar()
+        slot = k
+    }
+
+    fun type(ch: Char) {
+        val up = ch.uppercaseChar()
+        if (up !in 'A'..'Z') return
+        letters[slot] = up
+        if (slot < 2) slot++
+    }
+
+    fun backspace() {
+        if (slot > 0) slot--
+    }
+}
+
+class MenuPad {
+    private var armed = false
+    private var dirX = 0
+    private var dirY = 0
+    private var timer = 0f
+
+    fun reset() {
+        armed = false
+        dirX = 0
+        dirY = 0
+        timer = 0f
+    }
+
+    fun step(ax: Float, ay: Float, dt: Float): Pair<Int, Int> {
+        val dx = if (abs(ax) >= abs(ay) && abs(ax) > 0.45f) (if (ax > 0f) 1 else -1) else 0
+        val dy = if (dx == 0 && abs(ay) > 0.45f) (if (ay > 0f) 1 else -1) else 0
+        if (dx == 0 && dy == 0) {
+            armed = true
+            dirX = 0; dirY = 0; timer = 0f
+            return 0 to 0
+        }
+        if (!armed) return 0 to 0
+        if (dx != dirX || dy != dirY) {
+            dirX = dx; dirY = dy; timer = 0.36f
+            return dx to dy
+        }
+        timer -= dt
+        if (timer <= 0f) {
+            timer = 0.13f
+            return dx to dy
+        }
+        return 0 to 0
+    }
+}
+
+class PadPower {
+    companion object {
+        const val IDLE = 0.22f
+    }
+    fun step(throttle: Float, input: Float, dt: Float): Float {
+        if (abs(input) > 0.01f) return (throttle + input * dt * 0.75f).coerceIn(0f, 1f)
+        val diff = IDLE - throttle
+        val step = min(abs(diff), dt * 0.45f)
+        return throttle + (if (diff > 0f) step else -step)
+    }
+}
+
 class Snapshot(val f: FloatArray, rawStrings: String) {
-    val valid: Boolean = f.size >= 91
+    val valid: Boolean = f.size >= 122
     val strings: List<String> = rawStrings.split("\n")
 
     val time get() = f[0]
@@ -169,10 +341,41 @@ class Snapshot(val f: FloatArray, rawStrings: String) {
     val replayJetValid get() = f[86] > 0.5f
     val replayJetX get() = f[87]; val replayJetY get() = f[88]; val replayJetZ get() = f[89]; val replayJetSpeed get() = f[90]
 
-    val samOffset get() = 91
+    // v1.5 fields
+    val survival get() = f[91] > 0.5f
+    val survived get() = f[92]
+    val wave get() = f[93].toInt()
+    val countdown get() = f[94]
+    val bay get() = f[95]
+    val visibility get() = f[96]
+    val airframe get() = Airframe.fromRaw(f[97].toInt())
+    val hasBay get() = f[98] > 0.5f
+    val lockRange get() = f[99]
+    val fullLoad get() = f[100].toInt()
+    val chaffLoad get() = f[101].toInt()
+    val gear get() = f[102]
+    val strikeOn get() = f[103] > 0.5f
+    val seeker get() = f[104]
+    val updatedAt get() = f[105]
+    val strikeCue get() = f[106].toInt() // -1 none, 0 TooFar, 1 TurnIn, 2 Locking, 3 Ready, 4 TooClose
+    val fuse get() = f[107] // < 0 none
+    val hasShock get() = f[108] > 0.5f
+    val shockGapNm get() = f[109]
+    val shockLeftM get() = f[110]
+    val hasStrikeTarget get() = f[111] > 0.5f
+    val strikeTargetX get() = f[112]; val strikeTargetY get() = f[113]; val strikeTargetZ get() = f[114]
+    val killCamValid get() = f[115] > 0.5f
+    val killCamJetX get() = f[116]; val killCamJetY get() = f[117]; val killCamJetZ get() = f[118]
+    val killCamAwayM get() = f[119]
+    val bombEntries get() = f[120].toInt()
+    val moverLaneFloats get() = f[121].toInt()
+
+    val samOffset get() = 122
     val gunOffset get() = samOffset + samEntries * 6
     val tgtOffset get() = gunOffset + gunEntries * 5
-    val mslOffset get() = tgtOffset + tgtEntries * 6
+    val mslOffset get() = tgtOffset + tgtEntries * 12
+    val bombOffset get() = mslOffset + mslEntries * 7
+    val laneOffset get() = bombOffset + bombEntries * 3
 
     val message get() = strings.getOrElse(0) { "" }
     val approachText get() = strings.getOrElse(1) { "" }
@@ -198,8 +401,8 @@ class Snapshot(val f: FloatArray, rawStrings: String) {
 
     fun ndcDir(dx: Float, dy: Float, dz: Float): FloatArray? {
         val v = rotateByCamInv(dx, dy, dz)
-        val len = kotlin.math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
-        if (v[2] >= -0.01f * maxOf(1f, len)) return null
+        val len = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+        if (v[2] >= -0.01f * max(1f, len)) return null
         return floatArrayOf(v[0] / -v[2] / (camTanY * camAspect), v[1] / -v[2] / camTanY)
     }
 

@@ -23,7 +23,7 @@ A PS1-style 3D jet game for iPhone, Mac, Windows and Android. Pick a jet and fly
 
 ## Download
 
-Mac and iPhone are at version 1.5, on the [latest release](../../releases/latest) page. Windows and Android are at version 1.4.2, on the [1.4.2 release](../../releases/tag/v1.4.2) page, and do not have the 1.5 additions yet: the choice of jets, survival mode, the nuclear missile, travelling convoys, CIWS guns and the kill cam.
+All four platforms (Mac, iPhone, Windows, and Android) are at version 1.5, on the [latest release](../../releases/latest) page.
 
 **Windows** (Windows 10 or 11, x64): unzip `DanceWithSams-Windows-x64.zip` and run `DanceWithSams.exe`. No extra runtime is required. Press `F11` or `Alt+Enter` to toggle fullscreen.
 
